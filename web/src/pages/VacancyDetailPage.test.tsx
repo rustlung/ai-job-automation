@@ -129,6 +129,18 @@ describe("VacancyDetailPage", () => {
     await waitFor(() => expect(createApplication).toHaveBeenCalledWith(expect.objectContaining({ vacancyId: 1, payload: expect.objectContaining({ status: "submitted", platform: "hh" }) })));
   });
 
+  it("reports an application delete failure separately from save errors", () => {
+    useDeleteApplication.mockReturnValue({ isPending: false, error: new Error("failed"), mutate: vi.fn() });
+    useVacancyDetail.mockReturnValue({ data: { ...vacancy, applications: [{
+      application: { id: 2, vacancy_id: 2, status: "rejected", applied_at: null, application_text: null, employer_response: null, response_received_at: null, interview_at: null, offer_at: null, notes: null, platform: "hh", created_at: "2026-09-04T10:00:00Z", updated_at: "2026-09-05T10:00:00Z" },
+      source: "hh", external_id: "101", url: null, representative_member: false, current: true
+    }] }, isLoading: false, isError: false });
+    renderPage();
+    fireEvent.click(screen.getAllByRole("button", { name: "Изменить" })[0]);
+    expect(screen.getByText("Не удалось удалить отклик.")).toBeInTheDocument();
+    expect(screen.queryByText(/Не удалось сохранить отклик/)).not.toBeInTheDocument();
+  });
+
   it("falls back to raw profile ids when metadata is unavailable", () => {
     useSearchProfiles.mockReturnValue({ data: undefined, isError: true });
     renderPage();

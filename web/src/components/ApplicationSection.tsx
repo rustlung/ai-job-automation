@@ -102,7 +102,7 @@ function ApplicationForm({ vacancyId, application, onCancel, onSaved, onDeleted 
   const remove = useDeleteApplication();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const pending = create.isPending || update.isPending || remove.isPending;
-  const error = create.error ?? update.error ?? remove.error;
+  const error = create.error ?? update.error;
 
   const setValue = <K extends keyof FormValues>(key: K, value: FormValues[K]) => setValues((current) => ({ ...current, [key]: value }));
   const submit = async (event: React.FormEvent) => {
@@ -132,7 +132,7 @@ function ApplicationForm({ vacancyId, application, onCancel, onSaved, onDeleted 
     <FieldLabel>Текст отклика<textarea value={values.application_text} onChange={(event) => setValue("application_text", event.target.value)} rows={4} className="border border-line bg-white px-3 py-2 font-normal" /></FieldLabel>
     <FieldLabel>Ответ работодателя<textarea value={values.employer_response} onChange={(event) => setValue("employer_response", event.target.value)} rows={4} className="border border-line bg-white px-3 py-2 font-normal" /></FieldLabel>
     <FieldLabel>Заметки<textarea value={values.notes} onChange={(event) => setValue("notes", event.target.value)} rows={3} className="border border-line bg-white px-3 py-2 font-normal" /></FieldLabel>
-    {error && <p role="alert" className="text-sm text-rose-700">Не удалось сохранить отклик. Введённые данные сохранены в форме.</p>}{message && <p role="status" className="text-sm text-emerald-700">{message}</p>}
+    {error && <p role="alert" className="text-sm text-rose-700">Не удалось сохранить отклик. Введённые данные сохранены в форме.</p>}{remove.error && <p role="alert" className="text-sm text-rose-700">Не удалось удалить отклик.</p>}{message && <p role="status" className="text-sm text-emerald-700">{message}</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">{application ? <button type="button" onClick={() => setConfirmDelete(true)} disabled={pending} className="inline-flex items-center gap-2 border border-danger/40 px-3 py-2 text-sm font-medium text-danger disabled:opacity-50"><Trash2 size={16} />Удалить</button> : <span />}<div className="flex flex-wrap gap-2"><button type="button" onClick={onCancel} disabled={pending} className="inline-flex items-center gap-2 border border-line bg-white px-3 py-2 text-sm font-medium text-zinc-700"><X size={16} />Отмена</button><button type="submit" disabled={pending} className="bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:bg-zinc-400">{pending ? "Сохранение…" : "Сохранить"}</button></div></div>
     {application ? <ConfirmationDialog open={confirmDelete} title="Удалить отклик" onCancel={() => setConfirmDelete(false)} onConfirm={() => remove.mutate(application.id, { onSuccess: () => { setConfirmDelete(false); onDeleted?.(); } })} pending={remove.isPending}>Удалить отклик на эту вакансию? Это действие нельзя отменить.</ConfirmationDialog> : null}
   </form>;
