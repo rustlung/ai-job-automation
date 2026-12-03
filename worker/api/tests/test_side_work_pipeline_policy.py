@@ -19,8 +19,7 @@ async def test_side_work_preliminary_routes_excel_and_exclusions_to_model():
     client = FakeOllamaClient([{"items": [
         {"item_id": 1, "decision": "keep_main", "score": 80, "short_reason": "Подходит"},
         {"item_id": 2, "decision": "reject", "score": 0, "short_reason": "Холодные звонки"},
-        {"item_id": 3, "decision": "reject", "score": 0, "short_reason": "Офис вне Самары"},
-        {"item_id": 4, "decision": "uncertain", "score": 40, "short_reason": "Неясно"},
+        {"item_id": 3, "decision": "uncertain", "score": 40, "short_reason": "Неясно"},
     ]}])
     filtering = PreliminaryVacancyFilterService(client, max_items=10, batch_size=10)
     filtering.configure_search_track("side_work")
@@ -32,7 +31,7 @@ async def test_side_work_preliminary_routes_excel_and_exclusions_to_model():
     ])
     assert {item.vacancy.external_id: item.assessment.decision for item in result.items} == {
         "1": "keep_main", "2": "reject", "3": "reject", "4": "uncertain"}
-    assert result.prompt_version == "side-work-preliminary-v1"
+    assert result.prompt_version == "side-work-preliminary-v2"
     assert "подработки" in client.calls[0][0][0]["content"]
     rejected = next(item for item in result.items if item.vacancy.external_id == "2")
     assert PreliminaryOutcomePersistenceService._item_payload(rejected)["outcome_source"] == "ai"

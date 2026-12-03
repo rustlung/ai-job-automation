@@ -188,6 +188,7 @@ class HHCollectFilterAndEnrichService:
         candidates = [
             item
             for item in preliminary_result.items
+            if not (self.search_track == "side_work" and item.assessment.fallback_used)
             if item.assessment.decision
             in {PreliminaryDecision.KEEP_MAIN, PreliminaryDecision.KEEP_ALT, PreliminaryDecision.UNCERTAIN}
         ]

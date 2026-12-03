@@ -6,6 +6,7 @@ from app.schemas.preliminary_filter import PreliminaryDecision, PreliminaryFilte
 from app.schemas.vacancy_enrichment import VacancyEnrichmentError
 from app.services.preliminary_role_policy import evaluate_preliminary_role_policy
 from app.services.side_work_prompts import SIDE_WORK_PRELIMINARY_PROMPT_VERSION
+from app.services.side_work_preliminary_policy import exclusion as side_work_exclusion
 
 
 PRELIMINARY_OUTCOME_BATCH_SIZE = 100
@@ -66,29 +67,33 @@ class PreliminaryOutcomePersistenceService:
     @staticmethod
     def _item_payload(item: PreliminaryFilteredVacancy) -> dict:
         assessment = item.assessment
+        side_work = assessment.prompt_version in {SIDE_WORK_PRELIMINARY_PROMPT_VERSION, "side-work-preliminary-v1"}
         policy_reject = (
-            assessment.prompt_version != SIDE_WORK_PRELIMINARY_PROMPT_VERSION
+            (side_work and bool(side_work_exclusion(item.vacancy))) or (
+            not side_work
             and assessment.decision == PreliminaryDecision.REJECT
             and evaluate_preliminary_role_policy(item.vacancy).should_reject
+            )
         )
         if assessment.fallback_used:
-            outcome, outcome_source = "preliminary_fallback", "fallback"
+            outcome, outcome_source = ("preliminary_failed", "error") if side_work else ("preliminary_fallback", "fallback")
         elif policy_reject:
             outcome, outcome_source = "rejected_by_policy", "policy"
         elif assessment.decision == PreliminaryDecision.REJECT:
             outcome, outcome_source = "rejected_by_ai", "ai"
         else:
             outcome, outcome_source = assessment.decision.value, "ai"
-        processing_state = "preliminary_rejected" if assessment.decision == PreliminaryDecision.REJECT else "preliminary_kept"
+        processing_state = ("processing_failed" if side_work and assessment.fallback_used else
+                            "preliminary_rejected" if assessment.decision == PreliminaryDecision.REJECT else "preliminary_kept")
         return {
             "source": item.vacancy.source,
             "external_id": item.vacancy.external_id,
             "outcome": outcome,
             "outcome_source": outcome_source,
             "processing_state": processing_state,
-            "score": assessment.score,
-            "confidence": assessment.confidence,
-            "summary": assessment.short_reason,
+            "score": None if side_work and assessment.fallback_used else assessment.score,
+            "confidence": None if side_work and assessment.fallback_used else assessment.confidence,
+            "summary": "Ошибка предварительного анализа." if side_work and assessment.fallback_used else assessment.short_reason,
             "provider": "ollama" if outcome_source == "ai" else None,
             "model": assessment.model,
             "prompt_version": assessment.prompt_version,

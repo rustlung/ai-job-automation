@@ -3,9 +3,9 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
-from app.clients.ollama import OllamaClient, OllamaError, OllamaResponseError
+from app.clients.ollama import OllamaClient, OllamaError, OllamaHTTPError, OllamaResponseError
 from app.core.config import Settings
 from app.schemas.hh_collection import (
     HHSearchCollectedVacancy,
@@ -34,6 +34,7 @@ from app.services.preliminary_filter_prompt import (
 )
 from app.services.preliminary_filter_safety import apply_preliminary_safety_overrides
 from app.services.preliminary_role_policy import evaluate_preliminary_role_policy
+from app.services.side_work_preliminary_policy import exclusion as side_work_exclusion
 from app.services.side_work_prompts import (
     SIDE_WORK_PRELIMINARY_PROMPT_VERSION,
     SIDE_WORK_PRELIMINARY_RESPONSE_SCHEMA,
@@ -73,7 +74,7 @@ class _ModelAssessmentItem(BaseModel):
 class _SideWorkModelAssessmentItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    item_id: int = Field(ge=1)
+    item_id: StrictInt = Field(ge=1)
     decision: PreliminaryDecision
     score: int = Field(ge=0, le=100)
     short_reason: str = Field(min_length=1, max_length=300)
@@ -155,7 +156,15 @@ class PreliminaryVacancyFilterService:
         model_candidates: list[HHSearchCollectedVacancy] = []
         for vacancy in vacancies:
             if self.search_track == "side_work":
-                model_candidates.append(vacancy)
+                risk = side_work_exclusion(vacancy)
+                if risk:
+                    assessment = self._role_policy_reject_assessment(vacancy, risk).model_copy(update={
+                        "short_reason": "Краткая карточка явно содержит несовместимые условия подработки.",
+                    })
+                    items.append(self._wrap(vacancy, assessment))
+                    override_count += 1
+                else:
+                    model_candidates.append(vacancy)
                 continue
             role_policy = evaluate_preliminary_role_policy(vacancy)
             if not role_policy.should_reject:
@@ -180,7 +189,10 @@ class PreliminaryVacancyFilterService:
                 self.prompt_version,
             )
             try:
-                batch_items, batch_errors, batch_fallback_count, batch_override_count = await self._process_batch(batch_index, batch)
+                if self.search_track == "side_work":
+                    batch_items, batch_errors, batch_fallback_count, batch_override_count = await self._process_side_work_batch(batch_index, batch)
+                else:
+                    batch_items, batch_errors, batch_fallback_count, batch_override_count = await self._process_batch(batch_index, batch)
             except OllamaError as exc:
                 failed_batch_count += 1
                 error_code = self._error_code(exc)
@@ -242,7 +254,7 @@ class PreliminaryVacancyFilterService:
             processed_count=len(sorted_items),
             keep_main_count=self._decision_count(sorted_items, PreliminaryDecision.KEEP_MAIN),
             keep_alt_count=self._decision_count(sorted_items, PreliminaryDecision.KEEP_ALT),
-            uncertain_count=self._decision_count(sorted_items, PreliminaryDecision.UNCERTAIN),
+            uncertain_count=sum(1 for item in sorted_items if item.assessment.decision == PreliminaryDecision.UNCERTAIN and (self.search_track != "side_work" or not item.assessment.fallback_used)),
             reject_count=self._decision_count(sorted_items, PreliminaryDecision.REJECT),
             fallback_count=fallback_count,
             failed_batch_count=failed_batch_count,
@@ -267,6 +279,31 @@ class PreliminaryVacancyFilterService:
         )
         return result
 
+    async def _process_side_work_batch(self, batch_index: int, batch: list[HHSearchCollectedVacancy]):
+        """Retry only ambiguous or failed entries, once each, using singleton IDs."""
+        try:
+            items, errors, _, overrides = await self._process_batch(batch_index, batch)
+        except OllamaHTTPError as exc:
+            if exc.status_code not in {408, 429} and exc.status_code < 500:
+                code = self._side_work_error_code(exc)
+                return [self._wrap(vacancy, self._fallback_assessment(vacancy, code)) for vacancy in batch], [], len(batch), 0
+            items, errors, overrides = [], [], 0
+        except OllamaError:
+            items, errors, overrides = [], [], 0
+        by_external_id = {item.vacancy.external_id: item for item in items if not item.assessment.fallback_used}
+        final = []
+        for vacancy in batch:
+            item = by_external_id.get(vacancy.external_id)
+            if item is None:
+                try:
+                    retry, retry_errors, _, _ = await self._process_batch(batch_index, [vacancy])
+                    errors.extend(retry_errors)
+                    item = retry[0]
+                except OllamaError as exc:
+                    item = self._wrap(vacancy, self._fallback_assessment(vacancy, self._side_work_error_code(exc)))
+            final.append(item)
+        return final, errors, sum(item.assessment.fallback_used for item in final), overrides
+
     async def _process_batch(
         self,
         batch_index: int,
@@ -279,15 +316,23 @@ class PreliminaryVacancyFilterService:
         )
         diagnostics = _BatchValidationDiagnostics(expected_item_count=len(batch))
         raw_items = self._extract_model_items(raw_result, diagnostics)
+        if side_work and len(batch) == 1 and (len(raw_items) != 1 or not isinstance(raw_items[0], dict) or type(raw_items[0].get("item_id")) is not int or raw_items[0]["item_id"] != 1):
+            raise PreliminaryFilterResponseValidationError("Invalid singleton item identifier", diagnostics)
         batch_by_item_id = {item_id: vacancy for item_id, vacancy in enumerate(batch, start=1)}
         seen: set[int] = set()
         errors: list[PreliminaryFilterError] = []
         result_by_item_id: dict[int, PreliminaryVacancyAssessment] = {}
+        duplicate_ids = set()
+        if side_work:
+            raw_ids = [item.get("item_id") for item in raw_items if isinstance(item, dict) and type(item.get("item_id")) is int]
+            duplicate_ids = {item_id for item_id in raw_ids if raw_ids.count(item_id) > 1}
 
         for raw_item in raw_items:
             model_item, item_errors = self._parse_model_item(batch_index, raw_item, diagnostics)
             errors.extend(item_errors)
             if model_item is None:
+                continue
+            if side_work and model_item.item_id in duplicate_ids:
                 continue
             if model_item.item_id not in batch_by_item_id:
                 diagnostics.extra_item_count += 1
@@ -579,6 +624,16 @@ class PreliminaryVacancyFilterService:
         return PreliminaryFilterStatus.SUCCEEDED
 
     @staticmethod
+    def _side_work_error_code(exc: Exception) -> str:
+        if isinstance(exc, OllamaHTTPError):
+            if exc.status_code in {401, 403}:
+                return "ollama_auth_failed"
+            if exc.status_code in {408, 429} or exc.status_code >= 500:
+                return "ollama_provider_retryable"
+            return "ollama_provider_non_retryable"
+        return PreliminaryVacancyFilterService._error_code(exc)
+
+    @staticmethod
     def _error_code(exc: Exception) -> str:
         if exc.__class__.__name__ == "OllamaTimeoutError":
             return "ollama_timeout"
@@ -747,11 +802,10 @@ class HHCollectAndPreliminaryFilterService:
                     1
                     for item in filter_result.items
                     if item.assessment.decision == PreliminaryDecision.REJECT
-                    and item.assessment.prompt_version != SIDE_WORK_PRELIMINARY_PROMPT_VERSION
-                    and evaluate_preliminary_role_policy(item.vacancy).should_reject
+                    and (side_work_exclusion(item.vacancy) if item.assessment.prompt_version == SIDE_WORK_PRELIMINARY_PROMPT_VERSION else evaluate_preliminary_role_policy(item.vacancy).should_reject)
                 ),
                 preliminary_fallback_count=filter_result.fallback_count,
-                preliminary_terminal_failed_count=0,
+                preliminary_terminal_failed_count=filter_result.fallback_count if filter_result.prompt_version == SIDE_WORK_PRELIMINARY_PROMPT_VERSION else 0,
             ),
             items=filter_result.items,
             truncated=False,

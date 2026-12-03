@@ -257,6 +257,22 @@ async def test_keep_main_keep_alt_and_uncertain_are_enriched_but_reject_is_skipp
 
 
 @pytest.mark.anyio
+async def test_side_work_uncertain_is_selected_but_technical_failure_is_not() -> None:
+    from unittest.mock import AsyncMock
+
+    uncertain = filtered(vacancy("1"), PreliminaryDecision.UNCERTAIN)
+    failed = filtered(vacancy("2"), PreliminaryDecision.UNCERTAIN)
+    failed.assessment = failed.assessment.model_copy(update={"fallback_used": True, "error_code": "ollama_timeout"})
+    enrichment = service(preliminary_result([uncertain, failed]))
+    enrichment.search_track = "side_work"
+    enrichment._enrich_candidates = AsyncMock(return_value=([], [], 0, 0, 0, 0))
+    result = await enrichment.collect_filter_and_enrich(HHCollectFilterAndEnrichRequest())
+    selected = enrichment._enrich_candidates.await_args.args[0]
+    assert [item.vacancy.external_id for item in selected] == ["1"]
+    assert result.enrichment_stats.enrich_candidate_count == 1
+
+
+@pytest.mark.anyio
 async def test_fetch_failure_does_not_stop_run() -> None:
     items = [filtered(vacancy("1"), PreliminaryDecision.KEEP_MAIN), filtered(vacancy("2"), PreliminaryDecision.KEEP_MAIN)]
 

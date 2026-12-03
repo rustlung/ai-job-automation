@@ -246,6 +246,15 @@ class HHCollectFilterEnrichAndPersistService:
             or (enrichment_result.status == VacancyEnrichmentStatus.COMPLETED_WITH_ERRORS and not enrichment_result.items)
             else VacancyEnrichmentStatus.SUCCEEDED
         )
+        preliminary_failed = getattr(enrichment_result.filter_stats, "preliminary_terminal_failed_count", 0)
+        if preliminary_failed and status != VacancyEnrichmentStatus.FAILED:
+            status = VacancyEnrichmentStatus.COMPLETED_WITH_ERRORS
+        if preliminary_failed:
+            partial_failures.append(WorkerPipelineRunDiagnostic(
+                code="preliminary_failed",
+                count=preliminary_failed,
+                summary="Для части вакансий предварительный анализ завершился технической ошибкой",
+            ))
 
         if enrichment_result.items and not persisted_chunk_results:
             try:
@@ -524,7 +533,7 @@ class HHCollectFilterEnrichAndPersistService:
             )
         filter_stats = getattr(enrichment_result, "filter_stats", None)
         fallback_count = getattr(filter_stats, "fallback_count", 0)
-        if fallback_count:
+        if fallback_count and not getattr(filter_stats, "preliminary_terminal_failed_count", 0):
             warnings.append(
                 WorkerPipelineRunDiagnostic(
                     code="preliminary_fallback",

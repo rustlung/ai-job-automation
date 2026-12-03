@@ -477,6 +477,24 @@ async def test_warnings_do_not_change_successful_persistence_status() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("has_success", [True, False])
+async def test_side_work_preliminary_failure_is_reported_in_run_status(has_success) -> None:
+    from app.services.pipeline_run_manager import WorkerPipelineRunManager
+
+    enrichment = enrichment_result()
+    enrichment.filter_stats.preliminary_terminal_failed_count = 1
+    enrichment.filter_stats.fallback_count = 1
+    if not has_success:
+        enrichment.items = []
+    service = HHCollectFilterEnrichAndPersistService(FakeEnrichmentService(enrichment), FakeOrchestratorClient())
+    result = await service.collect_filter_enrich_and_persist(HHCollectFilterEnrichAndPersistRequest(pipeline_run_id="run-001"))
+    assert result.status == "completed_with_errors"
+    assert result.partial_failures[0].code == "preliminary_failed"
+    assert result.partial_failures[0].count == 1
+    assert WorkerPipelineRunManager._result_state(result)[0] == "completed_with_errors"
+
+
+@pytest.mark.anyio
 async def test_collection_page_failure_is_propagated_as_partial_failure() -> None:
     enrichment = enrichment_result()
     enrichment.collection_stats.pages_failed = 2

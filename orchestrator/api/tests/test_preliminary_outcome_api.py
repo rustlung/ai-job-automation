@@ -64,6 +64,36 @@ def persist_discovered(db_session, *external_ids: str) -> None:
     )
 
 
+def test_side_work_preliminary_failure_is_persisted_and_reported_by_diagnostics(db_session) -> None:
+    from app.models.vacancy_processing_state import VacancyProcessingState
+    from app.services.run_diagnostics import RunDiagnosticsService
+
+    db_session.add(PipelineRun(run_id="run-001", trigger_source="web_ui", status="running", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.commit()
+    DiscoveredVacancyService(db_session).persist(DiscoveredVacanciesCreate(**discovery_payload(discovery_item("failed"), discovery_item("uncertain"), run_id="run-001")))
+    failure = outcome_item("failed", outcome="preliminary_failed", state="processing_failed")
+    failure.update(outcome_source="error", score=None, confidence=None, error_code="ollama_timeout", summary="Ошибка предварительного анализа.")
+    uncertain = outcome_item("uncertain", outcome="uncertain", state="preliminary_kept")
+    PreliminaryOutcomeService(db_session).persist(PreliminaryOutcomesCreate(**outcome_payload(failure, uncertain)))
+    states = {state.vacancy_id: state for state in db_session.scalars(select(VacancyProcessingState)).all()}
+    assert {state.state for state in states.values()} == {"processing_failed", "enrichment_pending"}
+    diagnostics = RunDiagnosticsService(db_session).get("run-001")
+    assert diagnostics["preliminary"]["outcome_counts"]["preliminary_failed"] == 1
+    assert diagnostics["preliminary"]["outcome_counts"]["uncertain"] == 1
+    assert diagnostics["preliminary"]["enrichment_selected_count"] == 1
+    assert diagnostics["failures"]["ollama_timeout"]["count"] == 1
+    db_session.add(PipelineRun(run_id="new-run", trigger_source="web_ui", status="running", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.commit()
+    DiscoveredVacancyService(db_session).persist(DiscoveredVacanciesCreate(**discovery_payload(discovery_item("failed"), run_id="new-run")))
+    retry = outcome_item("failed", outcome="uncertain", state="preliminary_kept")
+    PreliminaryOutcomeService(db_session).persist(PreliminaryOutcomesCreate(**outcome_payload(retry, run_id="new-run")))
+    original = RunDiagnosticsService(db_session).get("run-001")
+    fresh = RunDiagnosticsService(db_session).get("new-run")
+    assert original["preliminary"]["outcome_counts"]["preliminary_failed"] == 1
+    assert fresh["preliminary"]["outcome_counts"]["uncertain"] == 1
+    assert fresh["preliminary"]["enrichment_selected_count"] == 1
+
+
 def test_preliminary_outcome_is_idempotent_per_vacancy_and_run(db_session) -> None:
     persist_discovered(db_session, "123")
     service = PreliminaryOutcomeService(db_session)

@@ -143,7 +143,7 @@ async def test_resume_uses_persisted_side_work_policy(resume_kind):
     result = await runner.resume("run-001")
     assert result.summary.resume_status == "completed"
     assert selected == ["side_work"]
-    assert outcomes.persisted[0][0].assessment.prompt_version == "side-work-preliminary-v1"
+    assert outcomes.persisted[0][0].assessment.prompt_version == "side-work-preliminary-v2"
 
 
 @pytest.mark.anyio
