@@ -442,10 +442,10 @@ class HHCollectFilterAndEnrichService:
             semantic_fallback_count,
         )
 
-    async def _enrich_side_work(self, prepared, *, pipeline_run_id: str | None = None):
+    async def _enrich_side_work(self, prepared, *, pipeline_run_id: str | None = None, _identity_retry: bool = False):
         enriched = []
         errors = []
-        batch_size = self.semantic_service.batch_size
+        batch_size = 1 if _identity_retry else self.semantic_service.batch_size
 
         def fail(entry, category: str, code: str, indicator: str) -> None:
             item_index, _, vacancy, _ = entry
@@ -497,9 +497,11 @@ class HHCollectFilterAndEnrichService:
                 continue
             by_id = {}
             invalid = {}
+            unknown_count = 0
             for raw_item in raw_items:
                 item_id = raw_item.get("item_id") if isinstance(raw_item, dict) else None
                 if type(item_id) is not int or not 1 <= item_id <= len(batch):
+                    unknown_count += 1
                     continue
                 if item_id in by_id or item_id in invalid:
                     by_id.pop(item_id, None)
@@ -514,10 +516,22 @@ class HHCollectFilterAndEnrichService:
                     kind = first.get("type", "invalid")
                     kind = kind if kind in {"missing", "enum", "int_type", "int_parsing", "string_type", "list_type", "extra_forbidden", "greater_than_equal", "less_than_equal", "string_too_short", "string_too_long"} else "invalid"
                     invalid[item_id] = f"{field}_{kind}"
+            missing_count = sum(item_id not in by_id and item_id not in invalid for item_id in range(1, len(batch) + 1))
+            duplicate_count = sum(reason == "duplicate_item_id" for reason in invalid.values())
+            if unknown_count or duplicate_count or missing_count:
+                logger.warning(
+                    "side_work_identity_violation run_id=%s stage=semantic_analysis batch_size=%s unique_ids=%s duplicate_ids=%s missing_ids=%s unknown_ids=%s retry=%s",
+                    pipeline_run_id, len(batch), len(by_id) + len(invalid), duplicate_count, missing_count, unknown_count, _identity_retry,
+                )
+            retry_entries = []
             for item_id, (item_index, item, vacancy, features) in enumerate(batch, start=1):
                 result = by_id.get(item_id)
                 if result is None:
-                    fail(batch[item_id - 1], "validation", "side_work_ai_contract_error", invalid.get(item_id, "missing_item"))
+                    indicator = invalid.get(item_id, "missing_item")
+                    if not _identity_retry and indicator in {"duplicate_item_id", "missing_item"}:
+                        retry_entries.append(batch[item_id - 1])
+                    else:
+                        fail(batch[item_id - 1], "validation", "side_work_ai_contract_error", indicator)
                     continue
                 semantic = SideWorkSemanticAssessment(
                     source=vacancy.source, external_id=vacancy.external_id, item_id=item_id,
@@ -534,6 +548,10 @@ class HHCollectFilterAndEnrichService:
                     score_breakdown=SideWorkScoreBreakdown(assessment_score=result.score),
                     priority=VacancyPriority(result.priority.value), hard_blockers=[], risks=[],
                 ))
+            if retry_entries:
+                retried, retry_errors = await self._enrich_side_work(retry_entries, pipeline_run_id=pipeline_run_id, _identity_retry=True)
+                enriched.extend(retried)
+                errors.extend(retry_errors)
         return enriched, errors
 
     def _effective_limit(self, override: int | None) -> int:

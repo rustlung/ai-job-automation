@@ -1,5 +1,6 @@
 import pytest
 import logging
+import json
 import httpx
 
 from app.clients.ollama import OllamaClient, OllamaConnectionError, OllamaHTTPError, OllamaJSONError
@@ -154,3 +155,51 @@ def test_career_preliminary_diagnostics_accept_typed_json_error():
     diagnostic = PreliminaryVacancyFilterService._diagnostics_from_exception(OllamaJSONError("Ollama returned invalid JSON content"), 1)
     assert diagnostic.json_parse_status == "failed"
     assert diagnostic.validation_error_type == "malformed_json"
+
+
+def side_result(item_id, priority):
+    return {"item_id": item_id, "priority": priority, "score": 70, "short_reason": "ok", "missing_information": []}
+
+
+@pytest.mark.anyio
+async def test_duplicate_missing_unknown_retry_only_affected_items_without_cross_assignment(caplog):
+    ai = FakeOllamaClient([
+        {"items": [side_result(2, "SP1"), side_result(1, "SP1"), side_result(2, "SP3"), side_result(99, "SP2")]},
+        {"items": [side_result(1, "SP2")]},
+        {"items": [side_result(1, "SP3")]},
+    ])
+    enrichment, first = side_enrichment(ai)
+    candidates = [first, filtered(vacancy("2"), PreliminaryDecision.KEEP_MAIN), filtered(vacancy("3"), PreliminaryDecision.KEEP_MAIN)]
+    with caplog.at_level(logging.WARNING):
+        items, errors, *_ = await enrichment._enrich_candidates(candidates, item_index_offset=0, pipeline_run_id="run-side")
+    assert not errors
+    assert {item.vacancy.external_id: item.priority.value for item in items} == {"1": "SP1", "2": "SP2", "3": "SP3"}
+    assert len(ai.calls) == 3
+    payloads = [json.loads(call[0][1]["content"])["items"] for call in ai.calls]
+    assert [item["item_id"] for item in payloads[0]] == [1, 2, 3]
+    assert [[item["item_id"] for item in payload] for payload in payloads[1:]] == [[1], [1]]
+    assert "2" in payloads[1][0]["title"] and "3" in payloads[2][0]["title"]
+    assert "duplicate_ids=1" in caplog.text and "unknown_ids=1" in caplog.text and "missing_ids=1" in caplog.text
+    orchestrator = BatchOrchestratorClient()
+    await HHCollectFilterEnrichAndPersistService(enrichment, orchestrator)._persist_in_batches("run-side", items)
+    persisted_ids = [item["vacancy"]["external_id"] for payload in orchestrator.payloads for item in payload["items"]]
+    assert sorted(persisted_ids) == ["1", "2", "3"] and len(ai.calls) == 3
+
+
+@pytest.mark.anyio
+async def test_reordered_valid_batch_is_matched_by_id_without_retry():
+    ai = FakeOllamaClient([{"items": [side_result(2, "SP2"), side_result(1, "SP1")]}])
+    enrichment, first = side_enrichment(ai)
+    second = filtered(vacancy("2"), PreliminaryDecision.KEEP_MAIN)
+    items, errors, *_ = await enrichment._enrich_candidates([first, second], item_index_offset=0)
+    assert not errors and len(ai.calls) == 1
+    assert {item.vacancy.external_id: item.priority.value for item in items} == {"1": "SP1", "2": "SP2"}
+
+
+@pytest.mark.anyio
+async def test_singleton_retry_does_not_accept_duplicate_or_unknown_id():
+    ai = FakeOllamaClient([{"items": [side_result(1, "SP1"), side_result(1, "SP2")]}, {"items": [side_result(99, "SP1")]}])
+    enrichment, candidate = side_enrichment(ai)
+    items, errors, *_ = await enrichment._enrich_candidates([candidate], item_index_offset=0)
+    assert not items and len(ai.calls) == 2
+    assert errors[0].error_code == "side_work_ai_contract_error"
