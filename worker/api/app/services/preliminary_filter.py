@@ -484,7 +484,7 @@ class PreliminaryVacancyFilterService:
 
         diagnostics = _BatchValidationDiagnostics(expected_item_count=expected_item_count)
         diagnostics.validation_error_type = "batch_error"
-        if exc.__class__.__name__ == "OllamaResponseError":
+        if isinstance(exc, OllamaResponseError):
             diagnostics.validation_error_type = "invalid_response"
             if "JSON" in str(exc):
                 diagnostics.json_parse_status = "failed"

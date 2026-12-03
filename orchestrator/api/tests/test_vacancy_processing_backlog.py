@@ -27,6 +27,18 @@ from tests.test_pipeline_result_api import pipeline_payload
 from tests.test_preliminary_outcome_api import outcome_item, outcome_payload
 
 
+@pytest.mark.parametrize("code,fragment", [
+    ("side_work_ai_provider_error", "AI-провайдеру"),
+    ("side_work_ai_parsing_error", "прочитать ответ"),
+    ("side_work_ai_contract_error", "не соответствует контракту"),
+    ("side_work_ai_response_error", "Неожиданная ошибка"),
+])
+def test_side_work_failure_summaries_are_distinct_and_safe(code, fragment):
+    summary = VacancyProcessingStateRepository._safe_failure_summary(code, "token=private")
+    assert fragment in summary
+    assert "private" not in summary
+
+
 @contextmanager
 def make_client(db_session):
     app.dependency_overrides[get_discovered_vacancy_service] = lambda: DiscoveredVacancyService(db_session)

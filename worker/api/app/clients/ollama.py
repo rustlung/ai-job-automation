@@ -24,6 +24,20 @@ class OllamaResponseError(OllamaError):
     pass
 
 
+class OllamaHTTPError(OllamaResponseError):
+    def __init__(self, status_code: int) -> None:
+        super().__init__("Ollama returned an HTTP error")
+        self.status_code = status_code
+
+
+class OllamaJSONError(OllamaResponseError):
+    pass
+
+
+class OllamaEnvelopeError(OllamaResponseError):
+    pass
+
+
 class OllamaProcessResponseError(OllamaResponseError):
     pass
 
@@ -82,7 +96,7 @@ class OllamaClient:
                 exc.response.status_code,
                 duration_ms,
             )
-            raise OllamaResponseError("Ollama returned an HTTP error") from exc
+            raise OllamaHTTPError(exc.response.status_code) from exc
         except httpx.RequestError as exc:
             duration_ms = self._duration_ms(started_at)
             logger.warning("Ollama request failed model=%s duration_ms=%s", self.model, duration_ms)
@@ -94,7 +108,7 @@ class OllamaClient:
         except json.JSONDecodeError as exc:
             duration_ms = self._duration_ms(started_at)
             logger.warning("Ollama returned invalid JSON content model=%s duration_ms=%s", self.model, duration_ms)
-            raise OllamaResponseError("Ollama returned invalid JSON content") from exc
+            raise OllamaJSONError("Ollama returned invalid JSON content") from exc
 
         duration_ms = self._duration_ms(started_at)
         logger.info("Ollama chat request succeeded model=%s duration_ms=%s", self.model, duration_ms)
@@ -240,15 +254,17 @@ class OllamaClient:
         try:
             data = response.json()
         except ValueError as exc:
-            raise OllamaResponseError("Ollama returned invalid JSON") from exc
+            raise OllamaJSONError("Ollama returned invalid JSON") from exc
 
+        if not isinstance(data, dict):
+            raise OllamaEnvelopeError("Ollama response is not an object")
         message = data.get("message")
         if not isinstance(message, dict):
-            raise OllamaResponseError("Ollama response is missing message")
+            raise OllamaEnvelopeError("Ollama response is missing message")
 
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise OllamaResponseError("Ollama response is missing message content")
+            raise OllamaEnvelopeError("Ollama response is missing message content")
         return content
 
     @staticmethod

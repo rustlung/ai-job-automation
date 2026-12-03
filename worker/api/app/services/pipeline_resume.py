@@ -184,7 +184,7 @@ class WorkerPipelineResumeService:
             await self._renew(run_id, "enrichment", items)
             async with self._lease_heartbeat(run_id, "enrichment", items):
                 candidates = [self._rebuild_candidate(item) for item in items]
-                enriched, errors, *_ = await self.pipeline_service.enrichment_service._enrich_candidates(candidates, item_index_offset=0)
+                enriched, errors, *_ = await self.pipeline_service.enrichment_service._enrich_candidates(candidates, item_index_offset=0, pipeline_run_id=run_id)
                 failed = [(candidates[error.item_index], error) for error in errors if error.item_index is not None]
                 if failed:
                     try:

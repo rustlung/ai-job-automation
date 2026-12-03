@@ -3,7 +3,8 @@ import time
 from collections.abc import Awaitable, Callable
 from pydantic import ValidationError
 
-from app.clients.ollama import OllamaError
+from app.clients.ollama import (OllamaError, OllamaConnectionError, OllamaTimeoutError,
+                                OllamaHTTPError, OllamaJSONError, OllamaEnvelopeError)
 
 from app.core.config import Settings
 from app.schemas.preliminary_filter import (
@@ -393,7 +394,7 @@ class HHCollectFilterAndEnrichService:
                 prepared.append((item_index, item, normalized, features))
 
         if self.search_track == "side_work":
-            side_items, side_errors = await self._enrich_side_work(prepared)
+            side_items, side_errors = await self._enrich_side_work(prepared, pipeline_run_id=pipeline_run_id)
             return (side_items, errors + side_errors, failed_fetch_count, failed_normalization_count,
                     failed_feature_extraction_count, 0)
 
@@ -441,29 +442,83 @@ class HHCollectFilterAndEnrichService:
             semantic_fallback_count,
         )
 
-    async def _enrich_side_work(self, prepared):
+    async def _enrich_side_work(self, prepared, *, pipeline_run_id: str | None = None):
         enriched = []
         errors = []
         batch_size = self.semantic_service.batch_size
+
+        def fail(entry, category: str, code: str, indicator: str) -> None:
+            item_index, _, vacancy, _ = entry
+            logger.warning(
+                "side_work_analysis_failed run_id=%s external_id=%s stage=semantic_analysis category=%s indicator=%s",
+                pipeline_run_id, vacancy.external_id, category, indicator,
+            )
+            errors.append(VacancyEnrichmentError(stage="semantic_analysis", error_code=code,
+                message=f"Side Work AI {category} error ({indicator})", item_index=item_index))
+
         for start in range(0, len(prepared), batch_size):
             batch = prepared[start:start + batch_size]
-            try:
-                raw = await self.semantic_service.ollama_client.chat(
-                    messages=build_side_work_full_messages([(entry[2], entry[3]) for entry in batch]),
-                    response_format=SIDE_WORK_FULL_RESPONSE_SCHEMA,
-                )
-                raw_items = raw.get("items") if isinstance(raw, dict) else None
-                if not isinstance(raw_items, list):
-                    raise ValueError("Invalid Side Work response")
-                parsed = [SideWorkFullModelItem.model_validate(item) for item in raw_items]
-                by_id = {item.item_id: item for item in parsed}
-                if len(by_id) != len(parsed) or set(by_id) != set(range(1, len(batch) + 1)):
-                    raise ValueError("Invalid Side Work item ids")
-            except (OllamaError, ValidationError, ValueError, TypeError):
-                errors.extend(VacancyEnrichmentError(stage="semantic_analysis", error_code="side_work_ai_contract_error", message="Side Work AI analysis failed", item_index=entry[0]) for entry in batch)
+            raw = None
+            failure = None
+            for attempt in range(2):
+                try:
+                    raw = await self.semantic_service.ollama_client.chat(
+                        messages=build_side_work_full_messages([(entry[2], entry[3]) for entry in batch]),
+                        response_format=SIDE_WORK_FULL_RESPONSE_SCHEMA,
+                    )
+                    break
+                except (OllamaTimeoutError, OllamaConnectionError) as exc:
+                    failure = ("provider", "side_work_ai_provider_error", type(exc).__name__)
+                    if attempt == 0:
+                        logger.warning("side_work_analysis_retry run_id=%s stage=semantic_analysis category=provider indicator=%s", pipeline_run_id, type(exc).__name__)
+                        continue
+                except OllamaHTTPError as exc:
+                    failure = ("provider", "side_work_ai_provider_error", f"http_{exc.status_code}")
+                    if attempt == 0 and (exc.status_code == 429 or exc.status_code >= 500):
+                        logger.warning("side_work_analysis_retry run_id=%s stage=semantic_analysis category=provider indicator=http_%s", pipeline_run_id, exc.status_code)
+                        continue
+                except OllamaJSONError:
+                    failure = ("parsing", "side_work_ai_parsing_error", "invalid_json")
+                except OllamaEnvelopeError:
+                    failure = ("parsing", "side_work_ai_parsing_error", "invalid_envelope")
+                except OllamaError:
+                    failure = ("provider", "side_work_ai_provider_error", "ollama_error")
+                except (ValueError, TypeError) as exc:
+                    failure = ("unexpected", "side_work_ai_response_error", type(exc).__name__)
+                break
+            if raw is None:
+                for entry in batch:
+                    fail(entry, *(failure or ("parsing", "side_work_ai_parsing_error", "empty_response")))
                 continue
+            raw_items = raw.get("items") if isinstance(raw, dict) else None
+            if not isinstance(raw_items, list):
+                for entry in batch:
+                    fail(entry, "parsing", "side_work_ai_parsing_error", "items_not_array")
+                continue
+            by_id = {}
+            invalid = {}
+            for raw_item in raw_items:
+                item_id = raw_item.get("item_id") if isinstance(raw_item, dict) else None
+                if type(item_id) is not int or not 1 <= item_id <= len(batch):
+                    continue
+                if item_id in by_id or item_id in invalid:
+                    by_id.pop(item_id, None)
+                    invalid[item_id] = "duplicate_item_id"
+                    continue
+                try:
+                    by_id[item_id] = SideWorkFullModelItem.model_validate(raw_item)
+                except ValidationError as exc:
+                    first = exc.errors(include_input=False, include_url=False)[0]
+                    field = first.get("loc", ("item",))[0]
+                    field = field if field in {"priority", "score", "short_reason", "missing_information", "item_id"} else "item"
+                    kind = first.get("type", "invalid")
+                    kind = kind if kind in {"missing", "enum", "int_type", "int_parsing", "string_type", "list_type", "extra_forbidden", "greater_than_equal", "less_than_equal", "string_too_short", "string_too_long"} else "invalid"
+                    invalid[item_id] = f"{field}_{kind}"
             for item_id, (item_index, item, vacancy, features) in enumerate(batch, start=1):
-                result = by_id[item_id]
+                result = by_id.get(item_id)
+                if result is None:
+                    fail(batch[item_id - 1], "validation", "side_work_ai_contract_error", invalid.get(item_id, "missing_item"))
+                    continue
                 semantic = SideWorkSemanticAssessment(
                     source=vacancy.source, external_id=vacancy.external_id, item_id=item_id,
                     priority=VacancyPriority(result.priority.value), score=result.score,

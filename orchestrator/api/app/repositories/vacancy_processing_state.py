@@ -23,6 +23,10 @@ _SAFE_FAILURE_SUMMARIES = {
     "normalization_failed": "Не удалось нормализовать данные вакансии.",
     "feature_extraction_failed": "Не удалось извлечь признаки вакансии.",
     "semantic_analysis_failed": "Семантический анализ вакансии завершился ошибкой.",
+    "side_work_ai_provider_error": "Ошибка доступа к AI-провайдеру при анализе подработки.",
+    "side_work_ai_parsing_error": "Не удалось прочитать ответ AI при анализе подработки.",
+    "side_work_ai_contract_error": "Ответ AI не соответствует контракту анализа подработки.",
+    "side_work_ai_response_error": "Неожиданная ошибка обработки ответа AI при анализе подработки.",
     "orchestrator_persistence_failed": "Не удалось сохранить результат обработки вакансии.",
     "pipeline_item_persist_failed": "Не удалось сохранить финальный результат вакансии.",
 }
