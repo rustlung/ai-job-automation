@@ -43,6 +43,7 @@ def test_service_repeated_identical_upsert_returns_created_false(
 ) -> None:
     vacancy = create_vacancy(db_session, vacancy_payload)
     service = VacancyAnalysisService(db_session)
+    vacancy_analysis_payload["run_id"] = "run-1"
     first = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload))
     second = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload))
 
@@ -59,6 +60,7 @@ def test_service_changed_upsert_updates_existing_analysis(
 ) -> None:
     vacancy = create_vacancy(db_session, vacancy_payload)
     service = VacancyAnalysisService(db_session)
+    vacancy_analysis_payload["run_id"] = "run-1"
     first = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload))
     vacancy_analysis_payload["relevance"] = 7
     vacancy_analysis_payload["summary"] = "Обновленное резюме вакансии."
@@ -68,3 +70,17 @@ def test_service_changed_upsert_updates_existing_analysis(
     assert second.created is False
     assert second.analysis.id == first.analysis.id
     assert second.analysis.relevance == 7
+
+
+def test_distinct_runs_preserve_history_and_missing_run_never_overwrites(db_session, vacancy_payload, vacancy_analysis_payload) -> None:
+    vacancy = create_vacancy(db_session, vacancy_payload)
+    service = VacancyAnalysisService(db_session)
+    first = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload, run_id="run-1"))
+    second = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload, run_id="run-2"))
+    changed = {**vacancy_analysis_payload, "summary": "Updated second run"}
+    repeated = service.upsert(vacancy.id, VacancyAnalysisCreate(**changed, run_id="run-2"))
+    legacy = service.upsert(vacancy.id, VacancyAnalysisCreate(**vacancy_analysis_payload))
+    assert first.analysis.id != second.analysis.id
+    assert repeated.analysis.id == second.analysis.id
+    assert service.get_by_id(first.analysis.id).summary == vacancy_analysis_payload["summary"]
+    assert legacy.analysis.id not in (first.analysis.id, second.analysis.id)

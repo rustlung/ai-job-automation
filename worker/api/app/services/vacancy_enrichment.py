@@ -1,6 +1,9 @@
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pydantic import ValidationError
+
+from app.clients.ollama import OllamaError
 
 from app.core.config import Settings
 from app.schemas.preliminary_filter import (
@@ -20,6 +23,12 @@ from app.schemas.vacancy_enrichment import (
     VacancyEnrichmentStats,
     VacancyEnrichmentStatus,
     VacancyPriority,
+    SideWorkSemanticAssessment,
+    SideWorkScoreBreakdown,
+)
+from app.services.side_work_prompts import (
+    SIDE_WORK_FULL_PROMPT_VERSION, SIDE_WORK_FULL_RESPONSE_SCHEMA,
+    SideWorkFullModelItem, build_side_work_full_messages,
 )
 from app.services.hh_search_collection import HHSearchCollectionService
 from app.services.hh_vacancy import HHVacancyService
@@ -36,6 +45,9 @@ ENRICHED_PRIORITY_SORT_ORDER = {
     VacancyPriority.P2: 1,
     VacancyPriority.ALT: 2,
     VacancyPriority.P3: 3,
+    VacancyPriority.SP1: 0,
+    VacancyPriority.SP2: 1,
+    VacancyPriority.SP3: 2,
 }
 
 # A small outer batch gives durable, visible progress on smoke-sized cohorts
@@ -61,6 +73,13 @@ class HHCollectFilterAndEnrichService:
         self.semantic_service = semantic_service
         self.scoring_service = scoring_service
         self.max_items = max_items
+        self.search_track = "career"
+
+    def configure_search_track(self, search_track: str) -> None:
+        if search_track not in {"career", "side_work"}:
+            raise ValueError("Invalid search track")
+        self.collect_and_filter_service.filter_service.configure_search_track(search_track)
+        self.search_track = search_track
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "HHCollectFilterAndEnrichService":
@@ -229,7 +248,8 @@ class HHCollectFilterAndEnrichService:
             enriched_count=len(sorted_items),
             errors=errors,
         )
-        terminal_failed_count = failed_fetch_count + failed_normalization_count + failed_feature_extraction_count
+        terminal_failed_count = (failed_fetch_count + failed_normalization_count + failed_feature_extraction_count
+                                 + sum(error.stage == "semantic_analysis" for error in errors))
         stats = VacancyEnrichmentStats(
             status=status,
             input_count=len(preliminary_result.items),
@@ -372,6 +392,11 @@ class HHCollectFilterAndEnrichService:
                 )
                 prepared.append((item_index, item, normalized, features))
 
+        if self.search_track == "side_work":
+            side_items, side_errors = await self._enrich_side_work(prepared)
+            return (side_items, errors + side_errors, failed_fetch_count, failed_normalization_count,
+                    failed_feature_extraction_count, 0)
+
         semantic_inputs = [(normalized, features) for _, _, normalized, features in prepared]
         semantic_assessments, semantic_fallback_count = await self.semantic_service.analyze(semantic_inputs) if semantic_inputs else ([], 0)
         enriched_items: list[EnrichedVacancyAssessment] = []
@@ -415,6 +440,46 @@ class HHCollectFilterAndEnrichService:
             failed_feature_extraction_count,
             semantic_fallback_count,
         )
+
+    async def _enrich_side_work(self, prepared):
+        enriched = []
+        errors = []
+        batch_size = self.semantic_service.batch_size
+        for start in range(0, len(prepared), batch_size):
+            batch = prepared[start:start + batch_size]
+            try:
+                raw = await self.semantic_service.ollama_client.chat(
+                    messages=build_side_work_full_messages([(entry[2], entry[3]) for entry in batch]),
+                    response_format=SIDE_WORK_FULL_RESPONSE_SCHEMA,
+                )
+                raw_items = raw.get("items") if isinstance(raw, dict) else None
+                if not isinstance(raw_items, list):
+                    raise ValueError("Invalid Side Work response")
+                parsed = [SideWorkFullModelItem.model_validate(item) for item in raw_items]
+                by_id = {item.item_id: item for item in parsed}
+                if len(by_id) != len(parsed) or set(by_id) != set(range(1, len(batch) + 1)):
+                    raise ValueError("Invalid Side Work item ids")
+            except (OllamaError, ValidationError, ValueError, TypeError):
+                errors.extend(VacancyEnrichmentError(stage="semantic_analysis", error_code="side_work_ai_contract_error", message="Side Work AI analysis failed", item_index=entry[0]) for entry in batch)
+                continue
+            for item_id, (item_index, item, vacancy, features) in enumerate(batch, start=1):
+                result = by_id[item_id]
+                semantic = SideWorkSemanticAssessment(
+                    source=vacancy.source, external_id=vacancy.external_id, item_id=item_id,
+                    priority=VacancyPriority(result.priority.value), score=result.score,
+                    short_reason=result.short_reason, missing_information=result.missing_information,
+                    model=self.semantic_service.ollama_client.model, prompt_version=SIDE_WORK_FULL_PROMPT_VERSION,
+                )
+                enriched.append(EnrichedVacancyAssessment(
+                    vacancy=vacancy, profile_ids=item.profile_ids, query_variant_ids=item.query_variant_ids,
+                    tracks=item.tracks, first_profile_id=item.first_profile_id,
+                    first_query_variant_id=item.first_query_variant_id, occurrence_count=item.occurrence_count,
+                    preliminary_assessment=item.assessment, deterministic_features=features,
+                    semantic_assessment=semantic, final_score=result.score,
+                    score_breakdown=SideWorkScoreBreakdown(assessment_score=result.score),
+                    priority=VacancyPriority(result.priority.value), hard_blockers=[], risks=[],
+                ))
+        return enriched, errors
 
     def _effective_limit(self, override: int | None) -> int:
         if override is None:

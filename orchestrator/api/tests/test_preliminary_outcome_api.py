@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from datetime import date
 
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy import select
 
 from app.api.routes.discovered_vacancies import get_discovered_vacancy_service
@@ -10,12 +11,13 @@ from app.api.routes.web import get_web_vacancy_list_service
 from app.core.config import get_settings
 from app.main import app
 from app.models.vacancy_preliminary_outcome import VacancyPreliminaryOutcome
+from app.models.pipeline_run import PipelineRun
 from app.schemas.discovered_vacancy import DiscoveredVacanciesCreate
 from app.schemas.pipeline_result import PipelineResultsCreate
 from app.schemas.vacancy_preliminary_outcome import PRELIMINARY_OUTCOME_BATCH_MAX_ITEMS, PreliminaryOutcomesCreate
 from app.services.discovered_vacancy import DiscoveredVacancyService
 from app.services.pipeline_result import PipelineResultService
-from app.services.vacancy_preliminary_outcome import PreliminaryOutcomeService
+from app.services.vacancy_preliminary_outcome import PreliminaryOutcomeDatabaseError, PreliminaryOutcomeService
 from app.services.web_vacancies import WebVacancyListService
 from app.schemas.web import SortDirection, VacancyListSort, VacancyProcessingFilter
 from tests.test_discovered_vacancy import discovery_item, discovery_payload
@@ -54,6 +56,9 @@ def make_client(db_session):
 
 
 def persist_discovered(db_session, *external_ids: str) -> None:
+    if db_session.scalar(select(PipelineRun).where(PipelineRun.run_id == "run-001")) is None:
+        db_session.add(PipelineRun(run_id="run-001", trigger_source="web_ui", status="running", profile_ids=["python_expanded_search"], config_snapshot={"search_track": "career"}))
+        db_session.commit()
     DiscoveredVacancyService(db_session).persist(
         DiscoveredVacanciesCreate(**discovery_payload(*(discovery_item(external_id) for external_id in external_ids)))
     )
@@ -161,3 +166,62 @@ def test_final_persistence_marks_same_run_kept_outcome_enriched(db_session) -> N
     outcome = db_session.scalar(select(VacancyPreliminaryOutcome))
     assert outcome is not None
     assert outcome.processing_state == "enriched"
+
+
+def test_processing_filters_are_isolated_by_persisted_search_track(db_session):
+    persist_discovered(db_session, "123", "456", "789")
+    db_session.add(PipelineRun(run_id="side", trigger_source="web_ui", status="running", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.commit()
+    service = PreliminaryOutcomeService(db_session)
+    service.persist(PreliminaryOutcomesCreate(**outcome_payload(outcome_item("123"), outcome_item("456"))))
+    service.persist(PreliminaryOutcomesCreate(**outcome_payload(outcome_item("123", outcome="keep_main", state="preliminary_kept"), outcome_item("789", outcome="preliminary_failed", state="processing_failed"), run_id="side")))
+    with make_client(db_session) as client:
+        career = client.get("/api/vacancies?processing=rejected&search_track=career&limit=1&offset=0").json()
+        side_working = client.get("/api/vacancies?processing=working&search_track=side_work").json()
+        side_rejected = client.get("/api/vacancies?processing=rejected&search_track=side_work").json()
+        side_all = client.get("/api/vacancies?processing=all&search_track=side_work").json()
+        side_errors = client.get("/api/vacancies?processing=errors&search_track=side_work").json()
+        career_errors = client.get("/api/vacancies?processing=errors&search_track=career").json()
+    assert career["total"] == 2 and len(career["items"]) == 1
+    assert side_working["total"] == 1 and side_working["items"][0]["external_id"] == "123"
+    assert side_rejected["total"] == 0
+    assert side_all["total"] == 2
+    assert side_errors["total"] == 1 and side_errors["items"][0]["external_id"] == "789"
+    assert career_errors["total"] == 0
+    side_outcome = db_session.scalar(select(VacancyPreliminaryOutcome).where(VacancyPreliminaryOutcome.run_id == "side"))
+    assert side_outcome.search_track == "side_work"
+    service.persist(PreliminaryOutcomesCreate(**outcome_payload(outcome_item("123", outcome="keep_main", state="preliminary_kept"), run_id="side")))
+    assert side_outcome.search_track == "side_work"
+
+
+def test_unclassified_outcome_is_not_assigned_to_career_or_side_work(db_session):
+    persist_discovered(db_session, "unknown")
+    from app.models.vacancy import Vacancy
+    vacancy = db_session.scalar(select(Vacancy).where(Vacancy.external_id == "unknown"))
+    db_session.add(VacancyPreliminaryOutcome(vacancy_id=vacancy.id, run_id="missing-run", outcome="keep_main", outcome_source="ai", processing_state="preliminary_kept"))
+    db_session.commit()
+    with make_client(db_session) as client:
+        career = client.get("/api/vacancies?processing=working&search_track=career").json()
+        side = client.get("/api/vacancies?processing=working&search_track=side_work").json()
+        career_all = client.get("/api/vacancies?processing=all&search_track=career").json()
+        side_all = client.get("/api/vacancies?processing=all&search_track=side_work").json()
+    assert career["total"] == side["total"] == 0
+    assert career_all["total"] == side_all["total"] == 0
+
+
+def test_side_work_all_includes_discovered_pending_vacancy(db_session):
+    db_session.add(PipelineRun(run_id="side-pending", trigger_source="web_ui", status="running", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.commit()
+    DiscoveredVacancyService(db_session).persist(DiscoveredVacanciesCreate(**discovery_payload(discovery_item("pending"), run_id="side-pending")))
+    with make_client(db_session) as client:
+        side = client.get("/api/vacancies?processing=all&search_track=side_work").json()
+        career = client.get("/api/vacancies?processing=all&search_track=career").json()
+    assert side["total"] == 1 and side["items"][0]["external_id"] == "pending"
+    assert career["total"] == 0
+
+
+def test_new_outcome_without_a_valid_run_is_not_assigned_career(db_session):
+    persist_discovered(db_session, "missing-run")
+    with pytest.raises(PreliminaryOutcomeDatabaseError):
+        PreliminaryOutcomeService(db_session).persist(PreliminaryOutcomesCreate(**outcome_payload(outcome_item("missing-run"), run_id="unknown-run")))
+    assert db_session.scalar(select(VacancyPreliminaryOutcome).where(VacancyPreliminaryOutcome.run_id == "unknown-run")) is None

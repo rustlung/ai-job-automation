@@ -52,6 +52,7 @@ def test_api_repeated_post_returns_200_and_does_not_duplicate(
     vacancy_payload: dict[str, object],
     vacancy_analysis_payload: dict[str, object],
 ) -> None:
+    vacancy_analysis_payload["run_id"] = "run-1"
     with make_client(db_session) as client:
         vacancy = create_vacancy(client, vacancy_payload)
         first = client.post(f"/vacancies/{vacancy['id']}/analyses", json=vacancy_analysis_payload)
@@ -68,6 +69,7 @@ def test_api_changed_post_updates_existing_analysis(
     vacancy_payload: dict[str, object],
     vacancy_analysis_payload: dict[str, object],
 ) -> None:
+    vacancy_analysis_payload["run_id"] = "run-1"
     with make_client(db_session) as client:
         vacancy = create_vacancy(client, vacancy_payload)
         first = client.post(f"/vacancies/{vacancy['id']}/analyses", json=vacancy_analysis_payload).json()["analysis"]

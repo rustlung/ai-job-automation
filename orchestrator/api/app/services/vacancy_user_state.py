@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.models.vacancy_user_state import VacancyUserState
 from app.repositories.vacancy_user_state import VacancyUserStateRepository
-from app.schemas.vacancy_user_state import VacancyStatus, VacancyUserStateRead, VacancyUserStateUpdate
+from app.schemas.vacancy_user_state import VacancyStatus, VacancyUserStateRead, VacancyUserStateUpdate, TrackVacancyUserStateUpdate
 from app.services.web_vacancies import WebVacancyListService, WebVacancyNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,45 @@ class VacancyUserStateService:
     def get(self, presentation_key: str) -> VacancyUserStateRead:
         self._require_group(presentation_key)
         return self.to_read(self.repository.get_by_presentation_key(presentation_key), presentation_key)
+
+    def get_manual_priority(self, presentation_key: str, search_track: str = "career") -> str | None:
+        self._require_group(presentation_key)
+        return self.repository.get_manual_priority(presentation_key, search_track)
+
+    def get_for_track(self, presentation_key: str, search_track: str) -> VacancyUserStateRead:
+        state = self.get(presentation_key)
+        return state.model_copy(update={"user_priority": self.get_manual_priority(presentation_key, search_track)})
+
+    def update_for_track(self, presentation_key: str, update: TrackVacancyUserStateUpdate, search_track: str) -> VacancyUserStateRead:
+        values = update.model_dump(exclude_unset=True)
+        priority_set = "user_priority" in values
+        priority = values.pop("user_priority", None)
+        self.repository._validate_priority(search_track, priority)
+        self._require_group(presentation_key)
+        try:
+            state = self.repository.get_by_presentation_key(presentation_key)
+            other_update = VacancyUserStateUpdate(**values)
+            if state is None:
+                state = self.repository.create(presentation_key, other_update)
+            else:
+                self.repository.update(state, other_update)
+            if priority_set:
+                self.repository.set_manual_priority(presentation_key, priority, search_track)
+            self.session.commit()
+            return self.get_for_track(presentation_key, search_track)
+        except SQLAlchemyError as exc:
+            self.session.rollback()
+            raise VacancyUserStateDatabaseError from exc
+
+    def set_manual_priority(self, presentation_key: str, priority: str | None, search_track: str = "career") -> str | None:
+        try:
+            self._require_group(presentation_key)
+            self.repository.set_manual_priority(presentation_key, priority, search_track)
+            self.session.commit()
+            return priority
+        except SQLAlchemyError as exc:
+            self.session.rollback()
+            raise VacancyUserStateDatabaseError from exc
 
     def update(self, presentation_key: str, update: VacancyUserStateUpdate) -> VacancyUserStateRead:
         try:

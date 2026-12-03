@@ -20,6 +20,7 @@ from app.schemas.web import (
     BulkDeleteResult,
     DeleteResult,
     SearchProfilesResponse,
+    SearchTrack,
     SortDirection,
     SystemHealthResponse,
     VacancyDetail,
@@ -168,7 +169,7 @@ async def start_web_pipeline_run(
         run = await WebRunService(run_service, worker_gateway, webhook_client).start(payload, settings)
         return WebPipelineRunCreateResponse(run=run)
     except WebRunValidationError as exc:
-        raise HTTPException(status_code=422, detail={"error_code": "invalid_search_profiles"}) from exc
+        raise HTTPException(status_code=422, detail={"error_code": exc.error_code}) from exc
     except WorkerProfileContractError as exc:
         raise HTTPException(status_code=502, detail={"error_code": "worker_profile_contract_error"}) from exc
     except WorkerGatewayError as exc:
@@ -223,6 +224,7 @@ def cancel_pipeline_run(run_id: str, service: PipelineRunService = Depends(get_p
 
 @router.get("/vacancies", response_model=VacancyListResponse)
 def list_vacancies(
+    search_track: SearchTrack = SearchTrack.CAREER,
     date_from: date | None = None,
     date_to: date | None = None,
     priority: list[VacancyAnalysisPriority] | None = Query(default=None),
@@ -256,6 +258,7 @@ def list_vacancies(
         offset=offset,
         sort=sort,
         sort_direction=sort_direction,
+        search_track=search_track.value,
     )
 
 
@@ -287,10 +290,11 @@ def create_manual_vacancy(
 @router.get("/vacancies/{presentation_key}", response_model=VacancyDetail)
 def get_vacancy_detail(
     presentation_key: str,
+    search_track: SearchTrack = SearchTrack.CAREER,
     service: WebVacancyListService = Depends(get_web_vacancy_list_service),
 ) -> VacancyDetail:
     try:
-        return service.get(presentation_key)
+        return service.get(presentation_key, search_track.value)
     except WebVacancyNotFoundError as exc:
         raise HTTPException(status_code=404, detail={"error_code": "vacancy_not_found"}) from exc
 

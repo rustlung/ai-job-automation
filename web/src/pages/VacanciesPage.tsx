@@ -44,6 +44,7 @@ import {
 
 const defaultPageSize = 25;
 const priorityOptions: VacancyPriority[] = ["P1", "P2", "P3", "ALT"];
+const sidePriorityOptions: VacancyPriority[] = ["SP1", "SP2", "SP3"];
 const applicationStatusOptions: Array<{
   value: VacancyApplicationStatusFilter;
   label: string;
@@ -68,6 +69,7 @@ const userPriorityOptions: Array<{
   { value: "P1", label: "P1" },
   { value: "P2", label: "P2" },
   { value: "P3", label: "P3" },
+  { value: "ALT", label: "ALT" },
   { value: "none", label: "Не оценено" },
 ];
 const processingOptions: Array<{
@@ -94,6 +96,7 @@ function readFilters(searchParams: URLSearchParams): VacancyFilters {
   const sort = searchParams.get("sort");
   const direction = searchParams.get("sort_direction");
   return {
+    search_track: searchParams.get("search_track") === "side_work" ? "side_work" : "career",
     date_from: searchParams.get("date_from") || undefined,
     date_to: searchParams.get("date_to") || undefined,
     priority: searchParams.getAll("priority") as VacancyPriority[],
@@ -253,6 +256,7 @@ export function VacanciesPage() {
       </header>
 
       <section className="space-y-4 border border-line bg-white p-4">
+        <label className="grid max-w-xs gap-1 text-sm font-medium text-zinc-700">Направление поиска<select aria-label="Направление поиска" value={filters.search_track} onChange={(event) => updateFilters({ search_track: event.target.value, priority: undefined, user_priority: undefined, profile_id: undefined, track: undefined })} className="border border-line bg-white px-3 py-2"><option value="career">Основная работа</option><option value="side_work">Подработка</option></select></label>
         <div>
           <p className="text-sm font-medium text-zinc-800">
             Период первого обнаружения
@@ -376,7 +380,7 @@ export function VacanciesPage() {
               className="border border-line bg-white px-3 py-2 font-normal"
             >
               <option value="">Все</option>
-              {userPriorityOptions.map((option) => (
+              {(filters.search_track === "side_work" ? [...sidePriorityOptions.map((value) => ({ value, label: value })), { value: "none", label: "Не оценено" }] : userPriorityOptions).map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
@@ -416,7 +420,7 @@ export function VacanciesPage() {
             Приоритет
           </legend>
           <div className="mt-2 flex flex-wrap gap-3">
-            {priorityOptions.map((priority) => (
+            {(filters.search_track === "side_work" ? sidePriorityOptions : priorityOptions).map((priority) => (
               <label
                 key={priority}
                 className="inline-flex items-center gap-2 text-sm text-zinc-700"
@@ -542,7 +546,7 @@ export function VacanciesPage() {
                     <td className="max-w-80 px-4 py-3">
                       <Link
                         className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-4 hover:decoration-zinc-900"
-                        to={`/vacancies/${encodeURIComponent(vacancy.presentation_key)}`}
+                        to={`/vacancies/${encodeURIComponent(vacancy.presentation_key)}?search_track=${filters.search_track}`}
                         state={{
                           from: {
                             pathname: location.pathname,

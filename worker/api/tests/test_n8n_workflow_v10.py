@@ -127,7 +127,7 @@ def test_v15_selectable_profile_ids_match_worker_registry_and_test_resume_branch
     registry_ids = [
         profile.id
         for profile in HHSearchProfileRegistry(Settings()).list_profiles()
-        if profile.user_selectable
+        if profile.user_selectable and profile.search_track.value == "career"
     ]
     assert workflow_ids == registry_ids
     resume_match = re.search(r"const resumeProfileIds = new Set\(\[(.*?)\]\);", code, flags=re.DOTALL)

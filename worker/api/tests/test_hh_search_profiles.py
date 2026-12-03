@@ -6,6 +6,7 @@ from app.core.config import Settings
 from app.schemas.hh_collection import HHSearchTransport, SearchProfileSourceType
 from app.services.hh_search_collection import HHSearchCollectionService
 from app.services.hh_search_profiles import HHInvalidSearchProfileUrlError, HHSearchProfileRegistry
+from app.services.pipeline_run_manager import WorkerPipelineRunManager, WorkerPipelineRunMixedSearchTracksError
 
 
 def make_registry(monkeypatch: pytest.MonkeyPatch) -> HHSearchProfileRegistry:
@@ -17,12 +18,30 @@ def make_registry(monkeypatch: pytest.MonkeyPatch) -> HHSearchProfileRegistry:
     return HHSearchProfileRegistry(Settings())
 
 
+def test_search_url_preserves_repeated_side_work_filters_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = make_registry(monkeypatch)
+    profile = registry.get_profiles(["test_expanded_search"])[0].model_copy(update={
+        "base_url": "https://hh.ru/search/vacancy?area=113&employment_form=PART&employment_form=PROJECT&search_field=name&search_field=company_name&search_field=description",
+    })
+    variant = profile.query_variants[0]
+    for page in (0, 1):
+        query = parse_qs(urlsplit(registry.build_search_url(profile, page, variant)).query)
+        assert query["area"] == ["113"]
+        assert query["employment_form"] == ["PART", "PROJECT"]
+        assert query["search_field"] == ["name", "company_name", "description"]
+        assert query["experience"] == ["noExperience", "between1And3"]
+        assert query["work_format"] == ["REMOTE"]
+        assert query["enable_snippets"] == ["true"]
+        assert query["page"] == [str(page)]
+        assert query["text"] == [variant.query]
+
+
 def test_registry_defines_expected_profiles_without_secrets_in_response(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = make_registry(monkeypatch)
 
     profiles = registry.list_profiles()
 
-    assert [profile.id for profile in profiles] == [
+    assert [profile.id for profile in profiles if profile.search_track.value == "career"] == [
         "ai_resume_recommendations",
         "python_resume_recommendations",
         "test_resume_recommendations",
@@ -37,7 +56,7 @@ def test_registry_defines_expected_profiles_without_secrets_in_response(monkeypa
     ]
     assert profiles[0].enabled is True
     assert profiles[1].enabled is False
-    assert {profile.id for profile in profiles if profile.user_selectable} == {
+    assert {profile.id for profile in profiles if profile.user_selectable and profile.search_track.value == "career"} == {
         "ai_resume_recommendations",
         "python_resume_recommendations",
         "test_resume_recommendations",
@@ -51,6 +70,44 @@ def test_registry_defines_expected_profiles_without_secrets_in_response(monkeypa
         not registry.get_profiles([profile_id])[0].user_selectable
         for profile_id in ["ai_expanded_search", "python_expanded_search", "alt_opportunities"]
     )
+
+
+def test_side_work_profiles_are_selectable_and_preserve_search_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = make_registry(monkeypatch)
+    production_ids = ["side_ai_development", "side_ai_automation", "side_ai_tools", "side_data_tasks", "side_ai_content"]
+    test_ids = ["test_side_ai_development", "test_side_data_tasks"]
+    all_profiles = registry.list_profiles()
+    assert len({profile.id for profile in all_profiles}) == len(all_profiles)
+    profiles = registry.get_profiles(production_ids + test_ids)
+    assert all(profile.search_track.value == "career" for profile in registry.get_profiles(None))
+    assert {profile.id for profile in profiles} == set(production_ids + test_ids)
+    for profile in profiles:
+        assert profile.search_track.value == "side_work"
+        assert profile.source_type == SearchProfileSourceType.EXPANDED_SEARCH
+        assert profile.enabled and profile.user_selectable
+        assert profile.items_on_page == 20
+        assert profile.is_test == (profile.id in test_ids)
+        assert len(profile.query_variants) == (1 if profile.is_test else 4)
+        assert profile.max_pages == (1 if profile.is_test else 3)
+        for variant in profile.query_variants:
+            for page in (0, 1):
+                params = parse_qs(urlsplit(registry.build_search_url(profile, page, variant)).query)
+                assert params["area"] == ["113"]
+                assert params["employment_form"] == ["PART", "PROJECT"]
+                assert params["experience"] == ["noExperience", "between1And3"]
+                assert params["work_format"] == ["REMOTE"]
+                assert params["search_field"] == ["name", "company_name", "description"]
+                assert params["enable_snippets"] == ["true"]
+                assert params["items_on_page"] == ["20"]
+                assert params["page"] == [str(page)]
+                assert params["text"] == [variant.query]
+    assert registry.get_profiles(["test_side_ai_development"])[0].query_variants[0].query == registry.get_profiles(["side_ai_development"])[0].query_variants[0].query
+    assert registry.get_profiles(["test_side_data_tasks"])[0].query_variants[0].query == registry.get_profiles(["side_data_tasks"])[0].query_variants[0].query
+    manager = WorkerPipelineRunManager(lambda: None, registry.get_profiles)
+    manager._validate_profiles(["side_ai_development", "side_data_tasks"])
+    manager._validate_profiles(None)
+    with pytest.raises(WorkerPipelineRunMixedSearchTracksError):
+        manager._validate_profiles(["test_expanded_search", "test_side_data_tasks"])
 
 
 def test_smoke_profiles_are_small_real_profiles_without_changing_production_limits(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -136,6 +136,7 @@ def test_search_profiles_proxy_and_lightweight_system_health(db_session) -> None
         "id": "ai_automation_keywords",
         "name": "AI automation keywords",
         "track": "main",
+        "search_track": "career",
         "source_type": "expanded_search",
         "enabled": True,
         "user_selectable": True,
@@ -178,12 +179,28 @@ def test_web_run_generates_id_before_webhook_and_snapshots_overrides(db_session)
     assert response.json()["run"]["status"] == "accepted"
     assert detail.status_code == 200
     assert detail.json()["config_snapshot"]["max_pages_override"] == 2
+    assert detail.json()["config_snapshot"]["search_track"] == "career"
     assert "sheet_name" not in detail.json()["config_snapshot"]
     assert webhook.payloads[0]["run_id"] == run_id
     assert webhook.payloads[0]["trigger_source"] == "web_ui"
     assert "crm_sync_priorities" not in webhook.payloads[0]["config"]
     assert "google_crm_sync_enabled" not in webhook.payloads[0]["config"]
     assert webhook.payloads[0]["profile_selection"]["ai_automation_keywords"] is True
+
+
+def test_mixed_search_tracks_rejected_before_registration(db_session) -> None:
+    with make_client(db_session) as (client, worker, webhook):
+        worker.profiles.profiles.append(SearchProfileRead(
+            id="side_fixture", name="Side fixture", track="main", search_track="side_work",
+            source_type="expanded_search", enabled=True, user_selectable=True,
+        ))
+        response = client.post("/api/runs", json={"profile_ids": ["ai_automation_keywords", "side_fixture"], "overrides": {}})
+    assert response.status_code == 422
+    assert response.json()["detail"]["error_code"] == "mixed_search_tracks"
+    assert webhook.payloads == []
+    from sqlalchemy import func, select
+    from app.models.pipeline_run import PipelineRun
+    assert db_session.scalar(select(func.count()).select_from(PipelineRun)) == 0
 
 
 def test_web_run_cancel_is_idempotent_and_terminal(db_session) -> None:

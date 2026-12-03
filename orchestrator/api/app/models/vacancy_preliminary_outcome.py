@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -18,6 +18,7 @@ class VacancyPreliminaryOutcome(Base):
     __tablename__ = "vacancy_preliminary_outcomes"
     __table_args__ = (
         UniqueConstraint("vacancy_id", "run_id", name="uq_vacancy_preliminary_outcomes_vacancy_run"),
+        CheckConstraint("search_track IS NULL OR search_track IN ('career', 'side_work')", name="ck_preliminary_outcome_search_track"),
         Index("ix_vacancy_preliminary_outcomes_vacancy_id", "vacancy_id"),
         Index("ix_vacancy_preliminary_outcomes_run_id", "run_id"),
         Index("ix_vacancy_preliminary_outcomes_processing_state", "processing_state"),
@@ -27,6 +28,7 @@ class VacancyPreliminaryOutcome(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    search_track: Mapped[str | None] = mapped_column(String(16), nullable=True)
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
     outcome_source: Mapped[str] = mapped_column(String(16), nullable=False)
     processing_state: Mapped[str] = mapped_column(String(32), nullable=False)

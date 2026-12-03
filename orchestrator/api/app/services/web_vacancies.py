@@ -4,11 +4,14 @@ from collections.abc import Iterable
 from datetime import date, datetime, timezone
 
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.models.application import Application
+from app.models.pipeline_run import PipelineRun
+from app.models.vacancy_processing_state import VacancyProcessingState as DurableProcessingState
 from app.repositories.application import ApplicationRepository
 from app.repositories.vacancy import VacancyRepository
-from app.repositories.vacancy_analysis import VacancyAnalysisRepository
+from app.repositories.vacancy_analysis import VacancyAnalysisRepository, persisted_search_track
 from app.repositories.vacancy_user_state import VacancyUserStateRepository
 from app.repositories.vacancy_preliminary_outcome import VacancyPreliminaryOutcomeRepository
 from app.schemas.vacancy_analysis import VacancyAnalysisPriority
@@ -30,14 +33,16 @@ from app.schemas.vacancy_preliminary_outcome import VacancyPreliminaryOutcomeRea
 from app.schemas.vacancy_user_state import VacancyStatus, VacancyUserStateRead
 from app.services.application import ApplicationService
 from app.services.application_stage import matches_application_filter
-from app.services.business_vacancy_grouping import group_business_vacancies, merge_profile_ids
+from app.services.business_vacancy_grouping import group_business_vacancies, latest_group_analysis, merge_profile_ids
 from app.services.logical_vacancy_dates import logical_vacancy_cohort_date
+from app.services.effective_priority import resolve_effective_priority
 
 
 class WebVacancyListService:
     """Build the global presentation list from canonical vacancy records."""
 
     def __init__(self, session: Session) -> None:
+        self.session = session
         self.vacancy_repository = VacancyRepository(session)
         self.analysis_repository = VacancyAnalysisRepository(session)
         self.application_repository = ApplicationRepository(session)
@@ -62,11 +67,15 @@ class WebVacancyListService:
         offset: int,
         sort: VacancyListSort,
         sort_direction: SortDirection,
+        search_track: str | None = None,
     ) -> VacancyListResponse:
         vacancies = self.vacancy_repository.list_all()
-        analyses = self.analysis_repository.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
+        vacancy_ids = [vacancy.id for vacancy in vacancies]
+        analyses = (self.analysis_repository.list_by_vacancy_ids_for_track(vacancy_ids, search_track)
+                    if search_track is not None else self.analysis_repository.list_by_vacancy_ids(vacancy_ids))
+        all_outcomes = self.preliminary_outcome_repository.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
         outcomes_by_vacancy_id = self._latest_outcomes_by_vacancy_id(
-            self.preliminary_outcome_repository.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
+            [outcome for outcome in all_outcomes if search_track is None or outcome.search_track == search_track]
         )
         applications_by_vacancy_id = self._applications_by_vacancy_id(
             self.application_repository.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
@@ -77,15 +86,48 @@ class WebVacancyListService:
             for state in self.vacancy_user_state_repository.list_by_presentation_keys([group.presentation_key for group in groups])
         }
         analyses_by_vacancy_id: dict[int, list] = {}
-        latest_analyses: dict[int, object] = {}
+        latest_analyses = {analysis.vacancy_id: analysis for analysis in analyses}
+        known_tracks_by_vacancy: dict[int, set[str]] = {}
+        unknown_outcome_vacancies: set[int] = set()
+        if search_track is not None and processing == VacancyProcessingFilter.ALL:
+            for outcome in all_outcomes:
+                if outcome.search_track in {"career", "side_work"}:
+                    known_tracks_by_vacancy.setdefault(outcome.vacancy_id, set()).add(outcome.search_track)
+                else:
+                    unknown_outcome_vacancies.add(outcome.vacancy_id)
+            for family in ("career", "side_work"):
+                family_analyses = latest_analyses if family == search_track else self.analysis_repository.latest_by_vacancy_ids_for_track([vacancy.id for vacancy in vacancies], family)
+                for vacancy_id in family_analyses:
+                    known_tracks_by_vacancy.setdefault(vacancy_id, set()).add(family)
+            if vacancies:
+                states = self.session.execute(
+                    select(DurableProcessingState.vacancy_id, PipelineRun)
+                    .join(PipelineRun, PipelineRun.run_id == DurableProcessingState.run_id)
+                    .where(DurableProcessingState.vacancy_id.in_([vacancy.id for vacancy in vacancies]))
+                )
+                for vacancy_id, run in states:
+                    family = persisted_search_track(run)
+                    if family is not None:
+                        known_tracks_by_vacancy.setdefault(vacancy_id, set()).add(family)
         for analysis in analyses:
             analyses_by_vacancy_id.setdefault(analysis.vacancy_id, []).append(analysis)
-            latest_analyses[analysis.vacancy_id] = analysis
+            if search_track is None:
+                latest_analyses[analysis.vacancy_id] = analysis
 
         items: list[VacancyListItem] = []
         for group in groups:
+            if search_track is not None and processing == VacancyProcessingFilter.ALL:
+                known = set().union(*(known_tracks_by_vacancy.get(member.id, set()) for member in group.members))
+                state = user_states_by_key.get(group.presentation_key)
+                for family in ("career", "side_work"):
+                    if self.vacancy_user_state_repository.manual_priority_from_state(state, family) is not None:
+                        known.add(family)
+                if known and search_track not in known:
+                    continue
+                if not known and (search_track == "side_work" or any(member.id in unknown_outcome_vacancies for member in group.members)):
+                    continue
             cohort_date = logical_vacancy_cohort_date(group)
-            representative_analysis = latest_analyses.get(group.representative.id)
+            representative_analysis = latest_group_analysis(group, latest_analyses)
             group_outcome = self._group_outcome(group.members, outcomes_by_vacancy_id)
 
             member_analyses = [
@@ -100,6 +142,7 @@ class WebVacancyListService:
             ]
             current_application = self._current_application(group_applications)
             user_state = user_states_by_key.get(group.presentation_key)
+            manual_priority = self.vacancy_user_state_repository.manual_priority_from_state(user_state, search_track or "career")
             first_seen_at = min(self._as_utc(member.first_seen_at) for member in group.members)
             semantic_snapshot = representative_analysis.semantic_snapshot or {} if representative_analysis is not None else {}
             track_value = semantic_snapshot.get("target_track")
@@ -116,6 +159,7 @@ class WebVacancyListService:
                 first_seen_at=first_seen_at,
                 url=group.representative.url,
                 priority=representative_analysis.priority if representative_analysis is not None else None,
+                effective_priority=(resolve_effective_priority(manual_priority, representative_analysis, search_track) if search_track is not None else manual_priority or (representative_analysis.priority if representative_analysis else None)),
                 final_score=representative_analysis.final_score if representative_analysis is not None else None,
                 track=track_value if isinstance(track_value, str) and track_value else None,
                 summary=representative_analysis.summary if representative_analysis is not None else "",
@@ -126,7 +170,7 @@ class WebVacancyListService:
                 application_status=current_application.status if current_application is not None else None,
                 application_updated_at=(self._as_utc(current_application.updated_at) if current_application is not None else None),
                 vacancy_status=user_state.vacancy_status if user_state is not None else VacancyStatus.ACTIVE,
-                user_priority=user_state.user_priority if user_state is not None else None,
+                user_priority=manual_priority,
                 user_comment=user_state.comment if user_state is not None else None,
                 processing_state=(
                     group_outcome.processing_state
@@ -151,10 +195,11 @@ class WebVacancyListService:
                 user_priority=user_priority,
                 processing=processing,
                 preliminary_outcome=group_outcome,
-                has_full_analysis=bool(member_analyses),
+                has_full_analysis=(any(member.id in latest_analyses for member in group.members) if search_track is not None else bool(member_analyses)),
                 current_application=current_application,
                 run_id=run_id,
                 search=search,
+                search_track=search_track,
             ):
                 items.append(item)
 
@@ -166,19 +211,19 @@ class WebVacancyListService:
             offset=offset,
         )
 
-    def get(self, presentation_key: str) -> VacancyDetail:
+    def get(self, presentation_key: str, search_track: str = "career") -> VacancyDetail:
         group = self.find_group(presentation_key)
         member_ids = [member.id for member in group.members]
-        analyses = self.analysis_repository.list_by_vacancy_ids(member_ids)
-        outcomes_by_vacancy_id = self._latest_outcomes_by_vacancy_id(self.preliminary_outcome_repository.list_by_vacancy_ids(member_ids))
+        analyses = self.analysis_repository.list_by_vacancy_ids_for_track(member_ids, search_track)
+        outcomes_by_vacancy_id = self._latest_outcomes_by_vacancy_id(
+            [outcome for outcome in self.preliminary_outcome_repository.list_by_vacancy_ids(member_ids) if outcome.search_track == search_track]
+        )
         applications_by_vacancy_id = self._applications_by_vacancy_id(
             self.application_repository.list_by_vacancy_ids(member_ids)
         )
-        latest_analyses: dict[int, object] = {}
-        for analysis in analyses:
-            latest_analyses[analysis.vacancy_id] = analysis
+        latest_analyses = {analysis.vacancy_id: analysis for analysis in analyses}
 
-        representative_analysis = latest_analyses.get(group.representative.id)
+        representative_analysis = latest_group_analysis(group, latest_analyses)
         group_outcome = self._group_outcome(group.members, outcomes_by_vacancy_id)
 
         member_analyses = analyses
@@ -190,12 +235,14 @@ class WebVacancyListService:
         current_application = self._current_application(group_applications)
         member_by_id = {member.id: member for member in group.members}
         user_state = self.vacancy_user_state_repository.get_by_presentation_key(group.presentation_key)
+        manual_priority = self.vacancy_user_state_repository.manual_priority_from_state(user_state, search_track)
         provenance = representative_analysis.provenance or {} if representative_analysis is not None else {}
         snapshot = representative_analysis.vacancy_snapshot or {} if representative_analysis is not None else {}
         semantic_snapshot = representative_analysis.semantic_snapshot or {} if representative_analysis is not None else {}
         deterministic_features = representative_analysis.deterministic_features or {} if representative_analysis is not None else {}
         track = semantic_snapshot.get("target_track")
         return VacancyDetail(
+            effective_priority=resolve_effective_priority(manual_priority, representative_analysis, search_track),
             presentation_key=group.presentation_key,
             vacancy_id=group.representative.id,
             source=group.representative.source,
@@ -256,7 +303,7 @@ class WebVacancyListService:
             user_state=VacancyUserStateRead(
                 id=user_state.id if user_state is not None else None,
                 presentation_key=group.presentation_key,
-                user_priority=user_state.user_priority if user_state is not None else None,
+                user_priority=manual_priority,
                 comment=user_state.comment if user_state is not None else None,
                 vacancy_status=user_state.vacancy_status if user_state is not None else VacancyStatus.ACTIVE,
                 created_at=self._as_utc(user_state.created_at) if user_state is not None else None,
@@ -363,6 +410,7 @@ class WebVacancyListService:
         current_application: Application | None,
         run_id: str | None,
         search: str | None,
+        search_track: str | None,
     ) -> bool:
         if date_from is not None or date_to is not None:
             if cohort_date is None:
@@ -371,7 +419,7 @@ class WebVacancyListService:
                 return False
             if date_to is not None and cohort_date > date_to:
                 return False
-        if priorities and item.priority not in priorities:
+        if priorities and item.effective_priority not in {priority.value for priority in priorities}:
             return False
         if track and item.track != track:
             return False
@@ -393,7 +441,7 @@ class WebVacancyListService:
             processing,
             preliminary_outcome,
             has_full_analysis=has_full_analysis,
-            is_manual=item.source == "manual",
+            is_manual=item.source == "manual" and search_track != "side_work",
         ):
             return False
         if run_id and not any(getattr(analysis, "run_id", None) == run_id for analysis in member_analyses):
@@ -472,14 +520,14 @@ class WebVacancyListService:
         sort_direction: SortDirection,
     ) -> list[VacancyListItem]:
         direction = -1 if sort_direction == SortDirection.DESC else 1
-        priority_order = {"P1": 0, "P2": 1, "P3": 2, "ALT": 3, None: 4}
+        priority_order = {"P1": 0, "P2": 1, "P3": 2, "ALT": 3, "SP1": 0, "SP2": 1, "SP3": 2, None: 4}
 
         def sort_key(item: VacancyListItem) -> tuple:
             if sort == VacancyListSort.FINAL_SCORE:
                 return (item.final_score is None, direction * (item.final_score or 0), item.presentation_key)
             if sort == VacancyListSort.PRIORITY:
-                priority = item.priority.value if item.priority is not None else None
-                return (priority is None, direction * priority_order[priority], item.presentation_key)
+                priority = item.effective_priority
+                return (priority is None, direction * priority_order.get(priority, 4), item.presentation_key)
             timestamp = item.first_seen_at.timestamp()
             return (direction * timestamp, item.presentation_key)
 

@@ -71,10 +71,10 @@ export function useDownloadApplicationExport() {
   return useMutation({ mutationFn: (payload: ExportRequest) => orchestratorApi.downloadApplicationExport(payload) });
 }
 
-export function useVacancyDetail(presentationKey: string) {
+export function useVacancyDetail(presentationKey: string, searchTrack: "career" | "side_work" = "career") {
   return useQuery({
-    queryKey: ["vacancy", presentationKey],
-    queryFn: () => orchestratorApi.getVacancyDetail(presentationKey),
+    queryKey: ["vacancy", presentationKey, searchTrack],
+    queryFn: () => orchestratorApi.getVacancyDetail(presentationKey, searchTrack),
     enabled: Boolean(presentationKey)
   });
 }
@@ -151,7 +151,7 @@ export function useBulkDeleteApplications() {
 export function useUpdateVacancyUserState() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ presentationKey, payload }: { presentationKey: string; payload: VacancyUserStatePatchRequest }) => orchestratorApi.updateVacancyUserState(presentationKey, payload),
+    mutationFn: ({ presentationKey, payload, searchTrack }: { presentationKey: string; payload: VacancyUserStatePatchRequest; searchTrack?: "career" | "side_work" }) => orchestratorApi.updateVacancyUserState(presentationKey, payload, searchTrack),
     onSuccess: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: ["vacancy"] }),
       queryClient.invalidateQueries({ queryKey: ["vacancies"] })

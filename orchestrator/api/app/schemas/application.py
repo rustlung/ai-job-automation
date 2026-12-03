@@ -16,6 +16,11 @@ class ApplicationStatus(str, Enum):
     WITHDRAWN = "withdrawn"
 
 
+class ApplicationSearchTrack(str, Enum):
+    CAREER = "career"
+    SIDE_WORK = "side_work"
+
+
 OptionalApplicationText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)]
 OptionalPlatform = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 
@@ -24,6 +29,7 @@ class ApplicationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: ApplicationStatus
+    search_track: ApplicationSearchTrack = ApplicationSearchTrack.CAREER
     applied_at: datetime | None = None
     application_text: OptionalApplicationText | None = None
     employer_response: OptionalApplicationText | None = None
@@ -69,6 +75,7 @@ class ApplicationRead(BaseModel):
 
     id: int
     vacancy_id: int
+    search_track: ApplicationSearchTrack
     status: ApplicationStatus
     applied_at: datetime | None
     application_text: str | None
@@ -91,6 +98,7 @@ class ApplicationListItem(ApplicationRead):
     company: str
     title: str
     vacancy_url: str | None
+    effective_priority: str | None = None
 
 
 class ApplicationListResponse(BaseModel):

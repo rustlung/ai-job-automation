@@ -71,6 +71,7 @@ def list_hh_search_profiles() -> SearchProfilePublicListResponse:
                 id=profile.id,
                 name=profile.name,
                 track=profile.track,
+                search_track=profile.search_track,
                 source_type=profile.source_type,
                 enabled=profile.enabled,
                 user_selectable=profile.user_selectable,

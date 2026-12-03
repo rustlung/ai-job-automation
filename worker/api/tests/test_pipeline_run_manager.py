@@ -11,7 +11,16 @@ from app.services.pipeline_run_manager import (
     WorkerPipelineRunManager,
     WorkerPipelineRunNotFoundError,
     WorkerPipelineRunUnknownProfileError,
+    WorkerPipelineRunMixedSearchTracksError,
 )
+
+
+@pytest.mark.anyio
+async def test_mixed_search_tracks_rejected_before_start() -> None:
+    profiles = [SimpleNamespace(search_track="career"), SimpleNamespace(search_track="side_work")]
+    manager = WorkerPipelineRunManager(lambda: FakePipelineService(), lambda _: profiles)
+    with pytest.raises(WorkerPipelineRunMixedSearchTracksError):
+        await manager.start(request("mixed"))
 
 
 class FakePipelineService:

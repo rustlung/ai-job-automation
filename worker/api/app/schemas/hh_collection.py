@@ -28,6 +28,11 @@ class SearchProfileTrack(str, Enum):
     ALTERNATIVE = "alternative"
 
 
+class SearchTrack(str, Enum):
+    CAREER = "career"
+    SIDE_WORK = "side_work"
+
+
 class SearchProfileSourceType(str, Enum):
     RESUME_RECOMMENDATIONS = "resume_recommendations"
     EXPANDED_SEARCH = "expanded_search"
@@ -75,6 +80,7 @@ class SearchProfile(BaseModel):
     id: ProfileIdString
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=PROFILE_NAME_MAX_LENGTH)]
     track: SearchProfileTrack
+    search_track: SearchTrack = SearchTrack.CAREER
     source_type: SearchProfileSourceType
     enabled: bool = True
     user_selectable: bool = False
@@ -98,6 +104,7 @@ class SearchProfilePublicRead(BaseModel):
     id: ProfileIdString
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=PROFILE_NAME_MAX_LENGTH)]
     track: SearchProfileTrack
+    search_track: SearchTrack = SearchTrack.CAREER
     source_type: SearchProfileSourceType
     enabled: bool
     user_selectable: bool

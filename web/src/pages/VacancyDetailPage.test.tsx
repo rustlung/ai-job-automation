@@ -74,7 +74,7 @@ describe("VacancyDetailPage", () => {
   it("renders a direct detail route with analysis, description and members", () => {
     renderPage();
 
-    expect(useVacancyDetail).toHaveBeenLastCalledWith("business:abc123");
+    expect(useVacancyDetail).toHaveBeenLastCalledWith("business:abc123", "career");
     expect(screen.getByRole("heading", { name: "Python Developer" })).toBeInTheDocument();
     expect(screen.getByText("200 000 ₽")).toBeInTheDocument();
     expect(screen.getByText("Первый абзац вакансии.")).toBeInTheDocument();
@@ -107,7 +107,27 @@ describe("VacancyDetailPage", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Статус вакансии" }), { target: { value: "archived" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Комментарий" }), { target: { value: "Слишком высокий уровень требований" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await waitFor(() => expect(updateUserState).toHaveBeenCalledWith({ presentationKey: "business:abc123", payload: { user_priority: "P3", vacancy_status: "archived", comment: "Слишком высокий уровень требований" } }));
+    await waitFor(() => expect(updateUserState).toHaveBeenCalledWith({ presentationKey: "business:abc123", searchTrack: "career", payload: { user_priority: "P3", vacancy_status: "archived", comment: "Слишком высокий уровень требований" } }));
+  });
+
+  it("edits the side-work override in the selected track", async () => {
+    const updateUserState = vi.fn().mockResolvedValue({});
+    useUpdateVacancyUserState.mockReturnValue({ isPending: false, isError: false, mutateAsync: updateUserState });
+    renderPage("/vacancies/business%3Aabc123?search_track=side_work");
+    expect(useVacancyDetail).toHaveBeenLastCalledWith("business:abc123", "side_work");
+    fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Мой приоритет" }), { target: { value: "SP1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(updateUserState).toHaveBeenCalledWith(expect.objectContaining({ searchTrack: "side_work", payload: expect.objectContaining({ user_priority: "SP1" }) })));
+  });
+
+  it("creates a side-work application with its track context", async () => {
+    const createApplication = vi.fn().mockResolvedValue({});
+    useCreateApplication.mockReturnValue({ isPending: false, error: null, mutateAsync: createApplication });
+    renderPage("/vacancies/business%3Aabc123?search_track=side_work");
+    fireEvent.click(screen.getByRole("button", { name: "Добавить отклик" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(createApplication).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ search_track: "side_work" }) })));
   });
 
   it("shows all group applications and creates a canonical application", async () => {

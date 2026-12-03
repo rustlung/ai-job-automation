@@ -79,6 +79,9 @@ export function StatisticsPage() {
       <section aria-label="Сводная статистика" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {metricLabels.map(([key, label]) => <article key={key} className="border border-line bg-white p-4"><p className="text-sm text-zinc-500">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums">{statistics.data[key]}</p></article>)}
       </section>
+      <section aria-label="Приоритеты" className="grid gap-4 border-y border-line py-4 sm:grid-cols-2">
+        {([["Основная работа", statistics.data.career_priorities], ["Подработка", statistics.data.side_work_priorities]] as const).map(([label, counts]) => <div key={label}><h2 className="text-sm font-semibold">{label}</h2><dl className="mt-2 flex flex-wrap gap-4 text-sm">{Object.entries(counts ?? {}).map(([priority, count]) => <div key={priority}><dt className="text-zinc-500">{priority}</dt><dd className="font-semibold tabular-nums">{count}</dd></div>)}</dl></div>)}
+      </section>
       {statistics.data.found === 0 ? <EmptyState title="За выбранный период вакансий нет" detail="Выберите другой период или дождитесь следующего поиска." /> : null}
       {statistics.data.legacy_without_date > 0 ? <p className="text-sm text-zinc-500">Вакансий без надёжной даты cohort: {statistics.data.legacy_without_date}. Они учитываются только за всё время.</p> : null}
     </> : null}

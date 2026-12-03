@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 
 from app.models.vacancy import Vacancy
 from app.models.vacancy_analysis import VacancyAnalysis
+from datetime import timezone
 
 
 @dataclass(frozen=True)
@@ -12,6 +13,14 @@ class BusinessVacancyGroup:
     business_fingerprint: str | None
     representative: Vacancy
     members: list[Vacancy]
+
+
+def latest_group_analysis(group: BusinessVacancyGroup, latest_by_vacancy: dict[int, VacancyAnalysis]) -> VacancyAnalysis | None:
+    candidates = [latest_by_vacancy[member.id] for member in group.members if member.id in latest_by_vacancy]
+    def order(analysis: VacancyAnalysis):
+        created = analysis.created_at
+        return (created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created.astimezone(timezone.utc), analysis.id)
+    return max(candidates, key=order, default=None)
 
 
 def group_business_vacancies(vacancies: Iterable[Vacancy]) -> list[BusinessVacancyGroup]:

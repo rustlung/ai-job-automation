@@ -34,6 +34,11 @@ from app.services.preliminary_filter_prompt import (
 )
 from app.services.preliminary_filter_safety import apply_preliminary_safety_overrides
 from app.services.preliminary_role_policy import evaluate_preliminary_role_policy
+from app.services.side_work_prompts import (
+    SIDE_WORK_PRELIMINARY_PROMPT_VERSION,
+    SIDE_WORK_PRELIMINARY_RESPONSE_SCHEMA,
+    build_side_work_preliminary_messages,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +70,15 @@ class _ModelAssessmentItem(BaseModel):
     short_reason: str = Field(min_length=1, max_length=300)
 
 
+class _SideWorkModelAssessmentItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: int = Field(ge=1)
+    decision: PreliminaryDecision
+    score: int = Field(ge=0, le=100)
+    short_reason: str = Field(min_length=1, max_length=300)
+
+
 class _BatchValidationDiagnostics(BaseModel):
     json_parse_status: str = "ok"
     expected_item_count: int
@@ -90,6 +104,16 @@ class PreliminaryVacancyFilterService:
         self.max_items = max_items
         self.batch_size = batch_size
         self.prompt_version = PRELIMINARY_VACANCY_FILTER_PROMPT_VERSION
+        self.search_track = "career"
+
+    def configure_search_track(self, search_track: str) -> None:
+        if search_track not in {"career", "side_work"}:
+            raise ValueError("Invalid search track")
+        self.search_track = search_track
+        self.prompt_version = (
+            SIDE_WORK_PRELIMINARY_PROMPT_VERSION if search_track == "side_work"
+            else PRELIMINARY_VACANCY_FILTER_PROMPT_VERSION
+        )
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "PreliminaryVacancyFilterService":
@@ -130,6 +154,9 @@ class PreliminaryVacancyFilterService:
 
         model_candidates: list[HHSearchCollectedVacancy] = []
         for vacancy in vacancies:
+            if self.search_track == "side_work":
+                model_candidates.append(vacancy)
+                continue
             role_policy = evaluate_preliminary_role_policy(vacancy)
             if not role_policy.should_reject:
                 model_candidates.append(vacancy)
@@ -245,9 +272,10 @@ class PreliminaryVacancyFilterService:
         batch_index: int,
         batch: list[HHSearchCollectedVacancy],
     ) -> tuple[list[PreliminaryFilteredVacancy], list[PreliminaryFilterError], int, int]:
+        side_work = self.search_track == "side_work"
         raw_result = await self.ollama_client.chat(
-            messages=build_preliminary_filter_messages(batch),
-            response_format=PRELIMINARY_VACANCY_FILTER_RESPONSE_SCHEMA,
+            messages=build_side_work_preliminary_messages(batch) if side_work else build_preliminary_filter_messages(batch),
+            response_format=SIDE_WORK_PRELIMINARY_RESPONSE_SCHEMA if side_work else PRELIMINARY_VACANCY_FILTER_RESPONSE_SCHEMA,
         )
         diagnostics = _BatchValidationDiagnostics(expected_item_count=len(batch))
         raw_items = self._extract_model_items(raw_result, diagnostics)
@@ -317,7 +345,9 @@ class PreliminaryVacancyFilterService:
                 )
                 assessment = self._fallback_assessment(vacancy, "missing_model_item")
 
-            assessment, changed = apply_preliminary_safety_overrides(vacancy, assessment)
+            changed = False
+            if not side_work:
+                assessment, changed = apply_preliminary_safety_overrides(vacancy, assessment)
             if changed:
                 override_count += 1
             wrapped.append(self._wrap(vacancy, assessment))
@@ -383,8 +413,17 @@ class PreliminaryVacancyFilterService:
 
         sanitized_item = dict(raw_item)
         try:
+            if self.search_track == "side_work":
+                side_item = _SideWorkModelAssessmentItem.model_validate(sanitized_item)
+                if side_item.decision == PreliminaryDecision.KEEP_ALT:
+                    raise ValueError("Side Work cannot use keep_alt")
+                return _ModelAssessmentItem(
+                    **side_item.model_dump(), recommended_track=PreliminaryRecommendedTrack.UNCLEAR
+                ), []
             return _ModelAssessmentItem.model_validate(sanitized_item), []
-        except ValidationError as exc:
+        except (ValidationError, ValueError) as exc:
+            if not isinstance(exc, ValidationError):
+                return None, [PreliminaryFilterError(batch_index=batch_index, error_code="invalid_model_item", message="Invalid Side Work decision")]
             error_type, field_name, enum_category = self._classify_validation_error(exc)
             diagnostics.validation_error_type = error_type
             diagnostics.invalid_field_name = field_name
@@ -708,6 +747,7 @@ class HHCollectAndPreliminaryFilterService:
                     1
                     for item in filter_result.items
                     if item.assessment.decision == PreliminaryDecision.REJECT
+                    and item.assessment.prompt_version != SIDE_WORK_PRELIMINARY_PROMPT_VERSION
                     and evaluate_preliminary_role_policy(item.vacancy).should_reject
                 ),
                 preliminary_fallback_count=filter_result.fallback_count,

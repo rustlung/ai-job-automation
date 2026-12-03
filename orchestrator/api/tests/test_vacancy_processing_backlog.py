@@ -11,6 +11,7 @@ from app.api.routes.processing_backlog import get_processing_backlog_service
 from app.core.config import get_settings
 from app.main import app
 from app.models.vacancy import Vacancy
+from app.models.pipeline_run import PipelineRun
 from app.models.vacancy_processing_state import VacancyProcessingState
 from app.repositories.vacancy_processing_state import VacancyProcessingStateRepository, VacancyProcessingStateTransitionError
 from app.schemas.discovered_vacancy import DiscoveredVacanciesCreate
@@ -38,6 +39,9 @@ def make_client(db_session):
 
 
 def discover(db_session, *items: dict, run_id: str = "backlog-run") -> None:
+    if db_session.scalar(select(PipelineRun).where(PipelineRun.run_id == run_id)) is None:
+        db_session.add(PipelineRun(run_id=run_id, trigger_source="web_ui", status="running", profile_ids=["python_expanded_search"], config_snapshot={"search_track": "career"}))
+        db_session.commit()
     DiscoveredVacancyService(db_session).persist(
         DiscoveredVacanciesCreate(**discovery_payload(*items, run_id=run_id))
     )

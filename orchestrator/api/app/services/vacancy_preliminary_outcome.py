@@ -1,5 +1,8 @@
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy import select
+from app.models.pipeline_run import PipelineRun
+from app.repositories.vacancy_analysis import persisted_search_track
 
 from app.repositories.vacancy import VacancyRepository
 from app.repositories.vacancy_preliminary_outcome import VacancyPreliminaryOutcomeRepository
@@ -21,11 +24,15 @@ class PreliminaryOutcomeService:
     def persist(self, payload: PreliminaryOutcomesCreate) -> PreliminaryOutcomesCreateResponse:
         created_count = updated_count = 0
         try:
+            run = self.session.scalar(select(PipelineRun).where(PipelineRun.run_id == payload.run_id))
+            search_track = persisted_search_track(run)
+            if search_track is None:
+                raise ValueError("Missing or invalid run search track")
             for item in payload.items:
                 vacancy = self.vacancies.get_by_source_external_id(item.source, item.external_id)
                 if vacancy is None:
                     raise ValueError("discovered vacancy is missing")
-                if self.outcomes.upsert(vacancy.id, payload.run_id, item):
+                if self.outcomes.upsert(vacancy.id, payload.run_id, item, search_track):
                     created_count += 1
                 else:
                     updated_count += 1

@@ -7,6 +7,7 @@ from openpyxl import load_workbook
 from app.api.routes.exports import get_export_service
 from app.main import app
 from app.models.application import Application
+from app.models.pipeline_run import PipelineRun
 from app.models.vacancy import Vacancy
 from app.models.vacancy_analysis import VacancyAnalysis
 from app.models.vacancy_user_state import VacancyUserState
@@ -14,6 +15,9 @@ from app.models.vacancy_preliminary_outcome import VacancyPreliminaryOutcome
 from app.schemas.exports import ApplicationExportFilters, ExportFormat, ExportPeriod, ExportRequest, VacancyExportFilters
 from app.services.exports import ExportService
 from app.services.logical_vacancy_dates import SAMARA_TIMEZONE
+from app.services.statistics import VacancyStatisticsService
+from app.schemas.statistics import StatisticsPeriod
+from app.services.web_applications import WebApplicationListService
 
 
 NOW = datetime(2026, 10, 31, 10, tzinfo=timezone.utc)
@@ -55,6 +59,9 @@ def add_vacancy(
 
 
 def add_analysis(db_session, vacancy: Vacancy, *, priority: str = "P1", score: int = 90) -> VacancyAnalysis:
+    if db_session.query(PipelineRun).filter_by(run_id="run-1").first() is None:
+        db_session.add(PipelineRun(run_id="run-1", trigger_source="web_ui", status="completed", profile_ids=["python_expanded_search"], config_snapshot={"search_track": "career"}))
+        db_session.flush()
     analysis = VacancyAnalysis(
         vacancy_id=vacancy.id,
         provider="local",
@@ -78,6 +85,7 @@ def add_analysis(db_session, vacancy: Vacancy, *, priority: str = "P1", score: i
 def add_outcome(db_session, vacancy: Vacancy, *, outcome: str, processing_state: str) -> VacancyPreliminaryOutcome:
     item = VacancyPreliminaryOutcome(
         vacancy_id=vacancy.id,
+        search_track="career",
         run_id=f"run-{vacancy.external_id}",
         outcome=outcome,
         outcome_source="ai",
@@ -111,6 +119,33 @@ def add_application(db_session, vacancy: Vacancy, *, applied_at: datetime | None
 
 def service(db_session) -> ExportService:
     return ExportService(db_session, today=NOW.date())
+
+
+def test_vacancy_export_uses_selected_search_track(db_session):
+    vacancy = add_vacancy(db_session, external_id="side")
+    add_analysis(db_session, vacancy, priority="P3")
+    db_session.add(PipelineRun(run_id="side-run", trigger_source="web_ui", status="completed", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.add(VacancyAnalysis(vacancy_id=vacancy.id, provider="local", model="test", prompt_version="side-work-full-v1", run_id="side-run", final_score=90, priority="SP1", relevance=8, summary="side", reason="side"))
+    db_session.commit()
+    request = ExportRequest(columns=["ai_priority", "user_priority"], vacancy_filters=VacancyExportFilters(search_track="side_work", priority=["SP1"], processing="all"))
+    dataset = service(db_session).vacancies_dataset(request)
+    assert dataset.rows == [["SP1", None]]
+    csv, _ = service(db_session).render(dataset, ExportFormat.CSV)
+    xlsx, _ = service(db_session).render(dataset, ExportFormat.XLSX)
+    assert "SP1" in csv.decode("utf-8-sig")
+    assert load_workbook(BytesIO(xlsx)).active.cell(2, 1).value == "SP1"
+    career = service(db_session).vacancies_dataset(ExportRequest(columns=["ai_priority"], vacancy_filters=VacancyExportFilters(processing="all")))
+    assert career.rows == [["P3"]]
+    statistics = VacancyStatisticsService(db_session).get(period=StatisticsPeriod.ALL)
+    assert statistics.career_priorities["P3"] == 1
+    assert statistics.side_work_priorities["SP1"] == 1
+    assert statistics.career_priorities["P1"] == 0
+    application = add_application(db_session, vacancy, applied_at=NOW)
+    application.search_track = "side_work"
+    db_session.commit()
+    items = WebApplicationListService(db_session).list(status=None, date_from=None, date_to=None, platform=None, search=None, limit=25, offset=0).items
+    assert items[0].search_track == "side_work"
+    assert items[0].effective_priority == "SP1"
 
 
 def test_vacancies_export_uses_logical_groups_defaults_and_current_state(db_session) -> None:

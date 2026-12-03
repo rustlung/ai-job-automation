@@ -16,12 +16,14 @@ export interface SystemHealth {
 }
 
 export type SearchProfileTrack = "main" | "alternative";
+export type SearchTrack = "career" | "side_work";
 export type SearchProfileSourceType = "resume_recommendations" | "expanded_search";
 
 export interface SearchProfile {
   id: string;
   name: string;
   track: SearchProfileTrack;
+  search_track?: SearchTrack;
   source_type: SearchProfileSourceType;
   enabled: boolean;
   user_selectable: boolean;
@@ -110,8 +112,8 @@ export interface ApiErrorBody {
   detail?: string | { error_code?: string };
 }
 
-export type VacancyPriority = "P1" | "P2" | "P3" | "ALT";
-export type VacancyUserPriority = "P1" | "P2" | "P3";
+export type VacancyPriority = "P1" | "P2" | "P3" | "ALT" | "SP1" | "SP2" | "SP3";
+export type VacancyUserPriority = "P1" | "P2" | "P3" | "ALT" | "SP1" | "SP2" | "SP3";
 export type VacancyStatus = "active" | "archived" | "closed";
 export type ManualVacancyOrigin = "hh" | "company_site" | "habr" | "telegram" | "direct_contact" | "other";
 export type VacancyStatusFilter = VacancyStatus;
@@ -162,6 +164,7 @@ export interface VacancyListResponse {
 }
 
 export interface VacancyFilters {
+  search_track?: SearchTrack;
   date_from?: string;
   date_to?: string;
   priority?: VacancyPriority[];
@@ -190,6 +193,7 @@ export interface VacancyCanonicalMember {
 }
 
 export interface Application {
+  search_track?: SearchTrack;
   id: number;
   vacancy_id: number;
   status: ApplicationStatus;
@@ -206,6 +210,7 @@ export interface Application {
 }
 
 export interface ApplicationCreateRequest {
+  search_track?: SearchTrack;
   status: ApplicationStatus;
   applied_at?: string | null;
   application_text?: string | null;
@@ -220,6 +225,7 @@ export interface ApplicationCreateRequest {
 export type ApplicationPatchRequest = Partial<ApplicationCreateRequest>;
 
 export interface ApplicationListItem extends Application {
+  effective_priority?: VacancyPriority | null;
   presentation_key: string;
   company: string;
   title: string;
@@ -280,6 +286,7 @@ export interface VacancyAnalysisDetail {
 }
 
 export interface VacancyPreliminaryOutcome {
+  search_track?: SearchTrack | null;
   outcome: PreliminaryOutcome;
   outcome_source: "policy" | "ai" | "fallback" | "error";
   processing_state: VacancyProcessingState;
@@ -349,6 +356,8 @@ export interface ManualVacancyCreateRequest { company: string; title: string; de
 export interface ManualVacancyCreateResponse { created: boolean; presentation_key: string | null; vacancy_id: number | null; user_state: VacancyUserState | null; duplicate: { presentation_key: string; vacancy_id: number } | null; }
 
 export interface VacancyStatistics {
+  career_priorities?: Record<string, number>;
+  side_work_priorities?: Record<string, number>;
   period: StatisticsPeriod;
   date_from: string | null;
   date_to: string | null;

@@ -28,3 +28,5 @@ class VacancyStatisticsRead(BaseModel):
     active_processes: int
     offers: int
     legacy_without_date: int
+    career_priorities: dict[str, int]
+    side_work_priorities: dict[str, int]

@@ -12,6 +12,7 @@ import type {
   SystemHealth,
   VacancyDetail, BulkDeleteResult, DeleteResult,
   VacancyFilters,
+  SearchTrack,
   VacancyListResponse, VacancyUserState, VacancyUserStatePatchRequest, VacancyUserStateWriteResponse, ManualVacancyCreateRequest, ManualVacancyCreateResponse, StatisticsRequest, VacancyStatistics, ExportRequest, ExportSchema, ExportDownload
 } from "../types/api";
 
@@ -19,6 +20,7 @@ function vacancyQuery(filters: VacancyFilters): string {
   const params = new URLSearchParams();
   const optionalFilters: Array<[string, string | undefined]> = [
     ["date_from", filters.date_from],
+    ["search_track", filters.search_track],
     ["date_to", filters.date_to],
     ["track", filters.track],
     ["profile_id", filters.profile_id],
@@ -69,12 +71,12 @@ export const orchestratorApi = {
   getExportSchema: () => request<ExportSchema>("/api/exports/schema"),
   downloadVacancyExport: (payload: ExportRequest) => requestBlob("/api/exports/vacancies", { method: "POST", body: JSON.stringify(payload) }) as Promise<ExportDownload>,
   downloadApplicationExport: (payload: ExportRequest) => requestBlob("/api/exports/applications", { method: "POST", body: JSON.stringify(payload) }) as Promise<ExportDownload>,
-  getVacancyDetail: (presentationKey: string) => request<VacancyDetail>(`/api/vacancies/${encodeURIComponent(presentationKey)}`),
+  getVacancyDetail: (presentationKey: string, searchTrack: SearchTrack = "career") => request<VacancyDetail>(`/api/vacancies/${encodeURIComponent(presentationKey)}?search_track=${searchTrack}`),
   deleteVacancy: (presentationKey: string) => request<DeleteResult>(`/api/vacancies/${encodeURIComponent(presentationKey)}`, { method: "DELETE" }),
   bulkDeleteVacancies: (presentationKeys: string[]) => request<BulkDeleteResult>("/api/vacancies/bulk-delete", { method: "POST", body: JSON.stringify({ presentation_keys: presentationKeys }) }),
   createManualVacancy: (payload: ManualVacancyCreateRequest) => request<ManualVacancyCreateResponse>("/api/vacancies/manual", { method: "POST", body: JSON.stringify(payload) }),
   getVacancyUserState: (presentationKey: string) => request<VacancyUserState>(`/api/vacancies/${encodeURIComponent(presentationKey)}/user-state`),
-  updateVacancyUserState: (presentationKey: string, payload: VacancyUserStatePatchRequest) => request<VacancyUserStateWriteResponse>(`/api/vacancies/${encodeURIComponent(presentationKey)}/user-state`, { method: "PATCH", body: JSON.stringify(payload) }),
+  updateVacancyUserState: (presentationKey: string, payload: VacancyUserStatePatchRequest, searchTrack: SearchTrack = "career") => request<VacancyUserStateWriteResponse>(`/api/vacancies/${encodeURIComponent(presentationKey)}/user-state?search_track=${searchTrack}`, { method: "PATCH", body: JSON.stringify(payload) }),
   getApplications: (filters: ApplicationFilters) => request<ApplicationListResponse>(`/api/applications?${applicationQuery(filters)}`),
   createApplication: (vacancyId: number, payload: ApplicationCreateRequest) =>
     request<ApplicationWriteResponse>(`/api/vacancies/${vacancyId}/applications`, { method: "POST", body: JSON.stringify(payload) }),

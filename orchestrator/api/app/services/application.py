@@ -104,6 +104,7 @@ class ApplicationService:
         return ApplicationRead(
             id=application.id,
             vacancy_id=application.vacancy_id,
+            search_track=application.search_track,
             status=application.status,
             applied_at=ApplicationService._as_utc_or_none(application.applied_at),
             application_text=application.application_text,

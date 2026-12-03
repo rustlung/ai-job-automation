@@ -4,9 +4,12 @@ from datetime import datetime, timezone
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy import select
+from app.services.vacancy_analysis import validate_run_priority
+from app.models.pipeline_run import PipelineRun
 
 from app.repositories.vacancy import VacancyRepository
-from app.repositories.vacancy_analysis import VacancyAnalysisRepository
+from app.repositories.vacancy_analysis import VacancyAnalysisRepository, persisted_search_track
 from app.repositories.vacancy_processing_event import VacancyProcessingEventRepository
 from app.repositories.vacancy_preliminary_outcome import VacancyPreliminaryOutcomeRepository
 from app.repositories.vacancy_processing_state import VacancyProcessingStateRepository
@@ -33,7 +36,7 @@ from app.schemas.vacancy_processing_event import (
     VacancyProcessingStage,
     VacancyProcessingStatus,
 )
-from app.services.business_vacancy_grouping import group_business_vacancies, merge_profile_ids
+from app.services.business_vacancy_grouping import group_business_vacancies, latest_group_analysis, merge_profile_ids
 from app.services.vacancy_user_state_reconciliation import VacancyUserStateReconciliationService
 
 logger = logging.getLogger(__name__)
@@ -155,8 +158,15 @@ class PipelineResultService:
         members_by_id.update(current_by_vacancy_id)
 
         member_ids = list(members_by_id)
-        all_analyses = self.analysis_repository.list_by_vacancy_ids(member_ids)
-        latest_analyses = self.analysis_repository.latest_by_vacancy_ids(member_ids)
+        run = self.session.scalar(select(PipelineRun).where(PipelineRun.run_id == run_id))
+        search_track = persisted_search_track(run)
+        if run is None and current_analyses:
+            legacy_tracks = {analysis.legacy_search_track for analysis in current_analyses}
+            if len(legacy_tracks) == 1 and None not in legacy_tracks:
+                search_track = legacy_tracks.pop()
+        all_analyses = (self.analysis_repository.list_by_vacancy_ids_for_track(member_ids, search_track)
+                        if search_track is not None else current_analyses)
+        latest_analyses = {analysis.vacancy_id: analysis for analysis in all_analyses}
         analyses_by_vacancy_id: dict[int, list] = {}
         for analysis in all_analyses:
             analyses_by_vacancy_id.setdefault(analysis.vacancy_id, []).append(analysis)
@@ -167,7 +177,7 @@ class PipelineResultService:
             group_member_ids = {member.id for member in group.members}
             if not group_member_ids.intersection(current_ids):
                 continue
-            representative_analysis = latest_analyses.get(group.representative.id)
+            representative_analysis = latest_group_analysis(group, latest_analyses)
             if representative_analysis is None:
                 continue
             provenance = dict(representative_analysis.provenance or {})
@@ -190,7 +200,7 @@ class PipelineResultService:
                 )
             )
 
-        priority_order = {"P1": 0, "P2": 1, "P3": 2, "ALT": 3, None: 4}
+        priority_order = {"P1": 0, "P2": 1, "P3": 2, "ALT": 3, "SP1": 0, "SP2": 1, "SP3": 2, None: 4}
         grouped.sort(
             key=lambda analysis: (
                 priority_order[analysis.priority.value if analysis.priority is not None else None],
@@ -225,6 +235,7 @@ class PipelineResultService:
         )
 
     def _persist_item(self, run_id: str, item: PipelineResultItem) -> PipelineResultItemRead:
+        validate_run_priority(self.session, run_id, item.priority)
         vacancy = self.vacancy_repository.get_by_source_external_id(item.vacancy.source, item.vacancy.external_id)
         discovery_recorded_for_run = False
         if vacancy is not None:

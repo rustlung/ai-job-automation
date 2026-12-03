@@ -47,6 +47,17 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe("ExportsPage", () => {
+  it("sends the selected side-work track and priority", async () => {
+    const download = mutation();
+    useDownloadVacancyExport.mockReturnValue(download);
+    render(<ExportsPage />);
+    fireEvent.change(screen.getByLabelText("Направление поиска"), { target: { value: "side_work" } });
+    fireEvent.click(screen.getByLabelText("SP1"));
+    fireEvent.click(screen.getByRole("button", { name: "Скачать выгрузку" }));
+    await waitFor(() => expect(download.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+      vacancy_filters: expect.objectContaining({ search_track: "side_work", priority: ["SP1"] })
+    })));
+  });
   it("shows explicit vacancy filters with the visible working default", async () => {
     render(<ExportsPage />);
     await waitFor(() => expect(screen.getByLabelText("Компания")).toBeChecked());

@@ -21,7 +21,7 @@ from app.repositories.vacancy_analysis import VacancyAnalysisRepository
 from app.repositories.vacancy_user_state import VacancyUserStateRepository
 from app.schemas.exports import ApplicationExportFilters, ExportColumnRead, ExportFormat, ExportPeriod, ExportRequest, ExportSchemaRead, VacancyExportFilters
 from app.schemas.vacancy_user_state import VacancyStatus
-from app.services.business_vacancy_grouping import BusinessVacancyGroup, group_business_vacancies, merge_profile_ids
+from app.services.business_vacancy_grouping import BusinessVacancyGroup, group_business_vacancies, latest_group_analysis, merge_profile_ids
 from app.services.logical_vacancy_dates import SAMARA_TIMEZONE, as_utc, logical_vacancy_cohort_date, preset_period_range, samara_today
 from app.services.web_vacancies import WebVacancyListService
 from app.services.web_applications import WebApplicationListService
@@ -176,11 +176,15 @@ class ExportService:
             offset=0,
             sort=filters.sort,
             sort_direction=filters.sort_direction,
+            search_track=filters.search_track.value,
         )
         filtered_groups = [groups_by_key[item.presentation_key] for item in filtered_items.items]
-        analyses = self.analyses.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
+        analyses = self.analyses.list_by_vacancy_ids_for_track([vacancy.id for vacancy in vacancies], filters.search_track.value)
         applications = self.applications.list_by_vacancy_ids([vacancy.id for vacancy in vacancies])
         analyses_by_vacancy = self._by_vacancy(analyses)
+        latest_by_vacancy = self.analyses.latest_by_vacancy_ids_for_track(
+            [vacancy.id for vacancy in vacancies], filters.search_track.value
+        )
         applications_by_vacancy = self._by_vacancy(applications)
         states = {
             state.presentation_key: state
@@ -195,7 +199,7 @@ class ExportService:
                     continue
             elif start is not None and (cohort_date < start or cohort_date > end):
                 continue
-            rows.append((cohort_date, group.presentation_key, self._vacancy_row(group, analyses_by_vacancy, applications_by_vacancy, states)))
+            rows.append((cohort_date, group.presentation_key, self._vacancy_row(group, analyses_by_vacancy, applications_by_vacancy, states, latest_by_vacancy, filters.search_track.value)))
         contexts = []
         for index, (_, _, row) in enumerate(rows, start=1):
             row["row_number"] = index
@@ -245,7 +249,7 @@ class ExportService:
                     state.vacancy_status if state is not None else VacancyStatus.ACTIVE.value,
                     VacancyStatus.ACTIVE.value,
                 ),
-                "user_priority": state.user_priority if state is not None else None,
+                "user_priority": self.user_states.manual_priority_from_state(state, application.search_track),
                 "source": vacancy_by_id[application.vacancy_id].source,
                 "external_id": vacancy_by_id[application.vacancy_id].external_id,
                 "application_id": application.id,
@@ -266,9 +270,11 @@ class ExportService:
         analyses_by_vacancy: dict[int, list[VacancyAnalysis]],
         applications_by_vacancy: dict[int, list[Application]],
         states: dict[str, Any],
+        latest_by_vacancy: dict[int, VacancyAnalysis],
+        search_track: str,
     ) -> dict[str, Any]:
         representative = group.representative
-        representative_analysis = self._latest(analyses_by_vacancy.get(representative.id, []))
+        representative_analysis = latest_group_analysis(group, latest_by_vacancy)
         member_analyses = [analysis for member in group.members for analysis in analyses_by_vacancy.get(member.id, [])]
         current_application = self._current_application(
             application for member in group.members for application in applications_by_vacancy.get(member.id, [])
@@ -285,7 +291,7 @@ class ExportService:
             ),
             "application_status": _APPLICATION_STATUS_LABELS.get(current_application.status, current_application.status) if current_application else "Без отклика",
             "date": logical_vacancy_cohort_date(group),
-            "user_priority": state.user_priority if state is not None else None,
+            "user_priority": self.user_states.manual_priority_from_state(state, search_track),
             "comment": state.comment if state is not None else None,
             "url": representative.url,
             "origin": representative.origin,

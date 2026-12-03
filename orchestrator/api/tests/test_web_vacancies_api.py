@@ -12,6 +12,7 @@ from app.api.routes.vacancy_user_states import get_vacancy_user_state_service
 from app.api.routes.applications import get_web_application_list_service
 from app.main import app
 from app.models.application import Application
+from app.models.pipeline_run import PipelineRun
 from app.models.vacancy import Vacancy
 from app.models.vacancy_analysis import VacancyAnalysis
 from app.models.vacancy_user_state import VacancyUserState
@@ -43,6 +44,127 @@ def test_web_vacancy_service_imports_and_registers_the_api_route(db_session) -> 
     assert any(route.path == "/api/vacancies" for route in app.routes)
 
 
+def test_list_and_detail_select_independent_search_track_priorities(db_session) -> None:
+    vacancy = add_vacancy(db_session, external_id="track-1", company="Test", title="Role", fingerprint=None,
+        url="https://hh.ru/vacancy/track-1", first_seen_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        run_id="legacy-career", priority="P3")
+    db_session.add(PipelineRun(run_id="side-run", trigger_source="web_ui", status="completed", profile_ids=["side"], config_snapshot={"search_track": "side_work"}))
+    db_session.add(VacancyAnalysis(vacancy_id=vacancy.id, provider="ollama", model="test", prompt_version="side",
+        run_id="side-run", priority="SP1", final_score=90, relevance=8, summary="side", reason="reason"))
+    db_session.commit()
+    with make_client(db_session) as client:
+        career = client.get("/api/vacancies?processing=all").json()["items"][0]
+        side = client.get("/api/vacancies?processing=all&search_track=side_work").json()["items"][0]
+        career_detail = client.get("/api/vacancies/hh:track-1").json()
+        side_detail = client.get("/api/vacancies/hh:track-1?search_track=side_work").json()
+        assert client.patch("/api/vacancies/hh:track-1/user-state", json={"user_priority": "P1"}).status_code == 200
+        assert client.patch("/api/vacancies/hh:track-1/user-state?search_track=side_work", json={"user_priority": "SP2"}).status_code == 200
+        career_override = client.get("/api/vacancies?processing=all").json()["items"][0]
+        side_override = client.get("/api/vacancies/hh:track-1?search_track=side_work").json()
+        filtered_side = client.get("/api/vacancies?processing=all&search_track=side_work&priority=SP2&sort=priority&limit=1").json()
+        filtered_career = client.get("/api/vacancies?processing=all&priority=P1").json()
+        wrong_track = client.get("/api/vacancies?processing=all&search_track=side_work&priority=P1").json()
+        assert client.get("/api/vacancies?search_track=other").status_code == 422
+        assert client.get("/api/vacancies/hh:track-1?search_track=other").status_code == 422
+    assert career["priority"] == career_detail["analysis"]["priority"] == "P3"
+    assert side["priority"] == side_detail["analysis"]["priority"] == "SP1"
+    assert career["effective_priority"] == career_detail["effective_priority"] == "P3"
+    assert side["effective_priority"] == side_detail["effective_priority"] == "SP1"
+    assert career_override["effective_priority"] == "P1"
+    assert side_override["effective_priority"] == "SP2"
+    assert filtered_side["total"] == 1 and filtered_side["items"][0]["effective_priority"] == "SP2"
+    assert filtered_career["total"] == 1
+    assert wrong_track["total"] == 0
+
+
+def test_side_track_does_not_inherit_legacy_or_unscoped_analysis(db_session) -> None:
+    vacancy = add_vacancy(db_session, external_id="career-only", company="Test", title="Role", fingerprint=None,
+        url="https://hh.ru/vacancy/career-only", first_seen_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        run_id="legacy-career", priority="P2")
+    db_session.add(VacancyAnalysis(vacancy_id=vacancy.id, provider="ollama", model="test", prompt_version="legacy",
+        run_id=None, priority="P1", relevance=8, summary="unscoped", reason="reason"))
+    db_session.commit()
+    with make_client(db_session) as client:
+        items = client.get("/api/vacancies?processing=all&search_track=side_work").json()["items"]
+        detail = client.get("/api/vacancies/hh:career-only?search_track=side_work").json()
+    assert items == []
+    assert detail["analysis"]["priority"] is None and detail["effective_priority"] is None
+
+
+def test_group_projection_and_provenance_are_track_aware(db_session):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.schemas.exports import ExportFormat, ExportRequest, VacancyExportFilters
+    from app.schemas.statistics import StatisticsPeriod
+    from app.services.exports import ExportService
+    from app.services.statistics import VacancyStatisticsService
+    from app.services.pipeline_result import PipelineResultService
+
+    now = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    fingerprint = "c" * 64
+    first = add_vacancy(db_session, external_id="group-1", company="Group", title="Role", fingerprint=fingerprint,
+        url="https://samara.hh.ru/vacancy/group-1", first_seen_at=now, run_id="career-group", priority="P2", profiles=["ai_automation_keywords"])
+    db_session.add(PipelineRun(run_id="side-group", trigger_source="web_ui", status="completed", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.commit()
+    second = add_vacancy(db_session, external_id="group-2", company="Group", title="Role", fingerprint=fingerprint,
+        url="https://hh.ru/vacancy/group-2", first_seen_at=now, run_id="side-group", priority="SP1", profiles=["side_data_tasks"])
+    analyses = db_session.scalars(select(VacancyAnalysis).where(VacancyAnalysis.vacancy_id.in_([first.id, second.id]))).all()
+    for analysis in analyses:
+        analysis.created_at = now
+    db_session.add(VacancyAnalysis(vacancy_id=second.id, provider="ollama", model="test", prompt_version="legacy", run_id="orphan-career", legacy_search_track="career", priority="P3", final_score=30, relevance=3, summary="legacy", reason="legacy", created_at=datetime(2026, 8, 1, tzinfo=timezone.utc), provenance={"profile_ids": ["legacy-profile"]}))
+    db_session.add(VacancyAnalysis(vacancy_id=second.id, provider="ollama", model="test", prompt_version="unknown", run_id="orphan-unknown", priority="P1", final_score=90, relevance=9, summary="unknown", reason="unknown", created_at=now, provenance={"profile_ids": ["unknown-profile"]}))
+    db_session.add(Application(vacancy_id=second.id, search_track="side_work", status="submitted"))
+    db_session.commit()
+    key = f"business:{fingerprint}"
+    run_results = PipelineResultService(db_session)
+    side_grouped = run_results.get_grouped_run_results("side-group")
+    career_grouped = run_results.get_grouped_run_results("career-group")
+    assert side_grouped.analyses[0].priority == "SP1"
+    assert career_grouped.analyses[0].priority == "P2"
+    assert side_grouped.analyses[0].provenance["profile_ids"] == ["side_data_tasks"]
+    with make_client(db_session) as client:
+        side = client.get("/api/vacancies?search_track=side_work&processing=all&priority=SP1&sort=priority&limit=1").json()
+        detail = client.get(f"/api/vacancies/{key}?search_track=side_work").json()
+        career = client.get("/api/vacancies?search_track=career&processing=all&priority=P2").json()
+        assert side["total"] == career["total"] == 1
+        empty_page = client.get("/api/vacancies?search_track=side_work&processing=all&priority=SP1&sort=priority&limit=1&offset=1").json()
+        assert empty_page["total"] == 1 and empty_page["items"] == []
+        assert side["items"][0]["priority"] == detail["analysis"]["priority"] == "SP1"
+        assert career["items"][0]["priority"] == "P2"
+        assert client.get("/api/vacancies?search_track=career&processing=all&profile_id=side_data_tasks").json()["total"] == 0
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&profile_id=ai_automation_keywords").json()["total"] == 0
+        assert client.get("/api/vacancies?search_track=career&processing=all&run_id=side-group").json()["total"] == 0
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&run_id=career-group").json()["total"] == 0
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&profile_id=side_data_tasks&run_id=side-group").json()["total"] == 1
+        assert client.get("/api/vacancies?search_track=career&processing=all&profile_id=legacy-profile&run_id=orphan-career").json()["total"] == 1
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&profile_id=legacy-profile").json()["total"] == 0
+        assert client.get("/api/vacancies?search_track=career&processing=all&profile_id=unknown-profile").json()["total"] == 0
+        applications = client.get("/api/applications").json()["items"]
+        assert applications[0]["effective_priority"] == "SP1"
+        assert client.patch(f"/api/vacancies/{key}/user-state?search_track=side_work", json={"user_priority": "SP2"}).status_code == 200
+        assert client.get(f"/api/vacancies/{key}?search_track=side_work").json()["effective_priority"] == "SP2"
+        assert client.get(f"/api/vacancies/{key}").json()["effective_priority"] == "P2"
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&priority=SP2").json()["total"] == 1
+        assert client.get("/api/vacancies?search_track=side_work&processing=all&priority=SP1").json()["total"] == 0
+    request = ExportRequest(columns=["ai_priority", "user_priority"], vacancy_filters=VacancyExportFilters(search_track="side_work", processing="all"))
+    exports = ExportService(db_session)
+    dataset = exports.vacancies_dataset(request)
+    assert dataset.rows == [["SP1", "SP2"]]
+    csv, _ = exports.render(dataset, ExportFormat.CSV)
+    xlsx, _ = exports.render(dataset, ExportFormat.XLSX)
+    assert "SP1" in csv.decode("utf-8-sig")
+    assert load_workbook(BytesIO(xlsx)).active.cell(2, 1).value == "SP1"
+    stats = VacancyStatisticsService(db_session).get(period=StatisticsPeriod.ALL)
+    assert stats.career_priorities["P2"] == 1 and stats.side_work_priorities["SP2"] == 1
+    db_session.add(PipelineRun(run_id="side-tie", trigger_source="web_ui", status="completed", profile_ids=["side_data_tasks"], config_snapshot={"search_track": "side_work"}))
+    db_session.add(VacancyAnalysis(vacancy_id=first.id, provider="ollama", model="test", prompt_version="side", run_id="side-tie", priority="SP3", final_score=20, relevance=2, summary="tie", reason="tie", created_at=now))
+    db_session.commit()
+    with make_client(db_session) as client:
+        tied = client.get(f"/api/vacancies/{key}?search_track=side_work").json()
+    assert tied["analysis"]["priority"] == "SP3"
+    assert tied["effective_priority"] == "SP2"
+
+
 def add_vacancy(
     db_session,
     *,
@@ -65,6 +187,8 @@ def add_vacancy(
     risks: list[str] | None = None,
     hard_blockers: list[str] | None = None,
 ) -> Vacancy:
+    if db_session.scalar(select(PipelineRun).where(PipelineRun.run_id == run_id)) is None:
+        db_session.add(PipelineRun(run_id=run_id, trigger_source="web_ui", status="completed", profile_ids=profiles or ["ai_automation_keywords"], config_snapshot={}))
     vacancy = Vacancy(
         source="hh",
         external_id=external_id,
@@ -601,10 +725,26 @@ def test_lazy_user_state_defaults_and_rejects_invalid_values(db_session) -> None
     )
     with make_client(db_session) as client:
         state = client.get("/api/vacancies/hh:903/user-state")
-        invalid_priority = client.patch("/api/vacancies/hh:903/user-state", json={"user_priority": "ALT"})
+        invalid_priority = client.patch("/api/vacancies/hh:903/user-state", json={"user_priority": "SP1"})
         invalid_status = client.patch("/api/vacancies/hh:903/user-state", json={"vacancy_status": None})
 
     assert vacancy.id
     assert state.json() == {"id": None, "presentation_key": "hh:903", "user_priority": None, "comment": None, "vacancy_status": "active", "created_at": None, "updated_at": None}
     assert invalid_priority.status_code == 422
     assert invalid_status.status_code == 422
+
+
+def test_user_state_api_track_priorities_are_independent(db_session) -> None:
+    add_vacancy(db_session, external_id="904", company="Test", title="Role", fingerprint=None,
+                url="https://hh.ru/vacancy/904", first_seen_at=datetime(2026, 9, 1, tzinfo=timezone.utc), run_id="run-1")
+    with make_client(db_session) as client:
+        career = client.patch("/api/vacancies/hh:904/user-state", json={"user_priority": "ALT"})
+        side = client.patch("/api/vacancies/hh:904/user-state?search_track=side_work", json={"user_priority": "SP1"})
+        career_read = client.get("/api/vacancies/hh:904/user-state")
+        side_read = client.get("/api/vacancies/hh:904/user-state?search_track=side_work")
+        invalid = client.patch("/api/vacancies/hh:904/user-state?search_track=side_work", json={"user_priority": "P1"})
+        invalid_track = client.get("/api/vacancies/hh:904/user-state?search_track=unknown")
+    assert career.status_code == side.status_code == 200
+    assert career_read.json()["user_priority"] == "ALT"
+    assert side_read.json()["user_priority"] == "SP1"
+    assert invalid.status_code == invalid_track.status_code == 422

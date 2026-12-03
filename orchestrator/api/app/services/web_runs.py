@@ -17,7 +17,11 @@ logger = logging.getLogger(__name__)
 
 
 class WebRunValidationError(Exception):
-    pass
+    error_code = "invalid_search_profiles"
+
+
+class MixedSearchTracksError(WebRunValidationError):
+    error_code = "mixed_search_tracks"
 
 
 class WebRunService:
@@ -29,7 +33,10 @@ class WebRunService:
     async def start(self, payload: WebPipelineRunCreate, settings: OperationalSettingsRead):
         profiles = await self.worker_gateway.list_search_profiles()
         selected = self._validate_profiles(payload.profile_ids, profiles)
-        snapshot = self._snapshot(settings, payload, selected)
+        tracks = {profile.search_track.value for profile in profiles.profiles if profile.id in selected}
+        if len(tracks) != 1:
+            raise MixedSearchTracksError("Selected profiles belong to different search tracks")
+        snapshot = self._snapshot(settings, payload, selected, tracks.pop())
         run_id = f"n8n-{uuid4()}"
         run = self.run_service.register(
             PipelineRunRegister(
@@ -75,10 +82,11 @@ class WebRunService:
         return selected
 
     @staticmethod
-    def _snapshot(settings: OperationalSettingsRead, payload: WebPipelineRunCreate, profile_ids: list[str]) -> dict:
+    def _snapshot(settings: OperationalSettingsRead, payload: WebPipelineRunCreate, profile_ids: list[str], search_track: str) -> dict:
         overrides = payload.overrides
         return {
             "profile_ids": profile_ids,
+            "search_track": search_track,
             "max_pages_override": overrides.max_pages_override if overrides.max_pages_override is not None else settings.max_pages_override,
             "max_filter_items_override": (
                 overrides.max_filter_items_override

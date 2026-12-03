@@ -32,6 +32,9 @@ class VacancyPriority(str, Enum):
     P2 = "P2"
     P3 = "P3"
     ALT = "ALT"
+    SP1 = "SP1"
+    SP2 = "SP2"
+    SP3 = "SP3"
 
 
 class WorkFormat(str, Enum):
@@ -200,6 +203,33 @@ class VacancyScoreBreakdown(BaseModel):
     additional: int = Field(ge=0, le=5)
 
 
+class SideWorkSemanticAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=16)
+    external_id: str = Field(min_length=1, max_length=64)
+    item_id: int = Field(ge=1)
+    priority: VacancyPriority
+    score: int = Field(ge=0, le=100)
+    short_reason: ShortReasonString
+    missing_information: list[str]
+    model: str = Field(min_length=1, max_length=128)
+    prompt_version: str = Field(min_length=1, max_length=32)
+    fallback_used: bool = False
+    error_code: str | None = None
+
+    @model_validator(mode="after")
+    def validate_priority(self) -> "SideWorkSemanticAssessment":
+        if self.priority not in {VacancyPriority.SP1, VacancyPriority.SP2, VacancyPriority.SP3}:
+            raise ValueError("Invalid Side Work priority")
+        return self
+
+
+class SideWorkScoreBreakdown(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment_score: int = Field(ge=0, le=100)
+
+
 class EnrichedVacancyAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -212,9 +242,9 @@ class EnrichedVacancyAssessment(BaseModel):
     occurrence_count: int = Field(ge=1)
     preliminary_assessment: PreliminaryVacancyAssessment
     deterministic_features: VacancyDeterministicFeatures
-    semantic_assessment: FullVacancySemanticAssessment
+    semantic_assessment: FullVacancySemanticAssessment | SideWorkSemanticAssessment
     final_score: int = Field(ge=0, le=100)
-    score_breakdown: VacancyScoreBreakdown
+    score_breakdown: VacancyScoreBreakdown | SideWorkScoreBreakdown
     priority: VacancyPriority
     hard_blockers: list[str] = Field(default_factory=list)
     risks: list[str] = Field(default_factory=list)

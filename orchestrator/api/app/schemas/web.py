@@ -15,6 +15,11 @@ class SearchProfileTrack(str, Enum):
     ALTERNATIVE = "alternative"
 
 
+class SearchTrack(str, Enum):
+    CAREER = "career"
+    SIDE_WORK = "side_work"
+
+
 class SearchProfileSourceType(str, Enum):
     RESUME_RECOMMENDATIONS = "resume_recommendations"
     EXPANDED_SEARCH = "expanded_search"
@@ -26,6 +31,7 @@ class SearchProfileRead(BaseModel):
     id: str
     name: str
     track: SearchProfileTrack
+    search_track: SearchTrack = SearchTrack.CAREER
     source_type: SearchProfileSourceType
     enabled: bool
     user_selectable: bool
@@ -122,6 +128,10 @@ class VacancyUserPriorityFilter(str, Enum):
     P1 = VacancyUserPriority.P1.value
     P2 = VacancyUserPriority.P2.value
     P3 = VacancyUserPriority.P3.value
+    ALT = "ALT"
+    SP1 = "SP1"
+    SP2 = "SP2"
+    SP3 = "SP3"
 
 
 class VacancyProcessingFilter(str, Enum):
@@ -145,7 +155,8 @@ class VacancyListItem(BaseModel):
     published_at: datetime | None
     first_seen_at: datetime
     url: str | None
-    priority: VacancyAnalysisPriority | None
+    priority: VacancyAnalysisPriority | str | None
+    effective_priority: str | None = None
     final_score: int | None
     track: str | None
     summary: str
@@ -156,7 +167,7 @@ class VacancyListItem(BaseModel):
     application_status: ApplicationStatus | None
     application_updated_at: datetime | None
     vacancy_status: VacancyStatus
-    user_priority: VacancyUserPriority | None
+    user_priority: VacancyUserPriority | str | None
     user_comment: str | None
     processing_state: VacancyProcessingState | None
     preliminary_outcome: VacancyPreliminaryOutcomeRead | None
@@ -197,7 +208,7 @@ class VacancyApplicationDetail(BaseModel):
 class VacancyAnalysisDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    priority: VacancyAnalysisPriority | None
+    priority: VacancyAnalysisPriority | str | None
     final_score: int | None
     relevance: int
     track: str | None
@@ -238,3 +249,4 @@ class VacancyDetail(BaseModel):
     members: list[VacancyCanonicalMember]
     applications: list[VacancyApplicationDetail]
     user_state: VacancyUserStateRead
+    effective_priority: str | None = None

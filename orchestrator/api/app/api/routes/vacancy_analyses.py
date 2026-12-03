@@ -11,6 +11,7 @@ from app.services.vacancy_analysis import (
     VacancyAnalysisConflictError,
     VacancyAnalysisDatabaseError,
     VacancyAnalysisNotFoundError,
+    VacancyAnalysisPriorityError,
     VacancyAnalysisService,
     VacancyForAnalysisNotFoundError,
 )
@@ -35,6 +36,8 @@ def upsert_vacancy_analysis(
         raise HTTPException(status_code=404, detail="Vacancy not found") from exc
     except VacancyAnalysisConflictError as exc:
         raise HTTPException(status_code=409, detail="Vacancy analysis conflict") from exc
+    except VacancyAnalysisPriorityError as exc:
+        raise HTTPException(status_code=422, detail="Priority does not match search track") from exc
     except VacancyAnalysisDatabaseError as exc:
         raise HTTPException(status_code=500, detail="Database error") from exc
 

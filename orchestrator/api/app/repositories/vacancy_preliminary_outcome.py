@@ -22,13 +22,17 @@ class VacancyPreliminaryOutcomeRepository:
             return []
         return list(self.session.scalars(select(VacancyPreliminaryOutcome).where(VacancyPreliminaryOutcome.vacancy_id.in_(vacancy_ids))).all())
 
-    def upsert(self, vacancy_id: int, run_id: str, item: PreliminaryOutcomeItem) -> bool:
+    def upsert(self, vacancy_id: int, run_id: str, item: PreliminaryOutcomeItem, search_track: str | None = None) -> bool:
         record = self.get_by_vacancy_run(vacancy_id, run_id)
         values = item.model_dump(exclude={"source", "external_id"})
         if record is None:
-            self.session.add(VacancyPreliminaryOutcome(vacancy_id=vacancy_id, run_id=run_id, **values))
+            self.session.add(VacancyPreliminaryOutcome(vacancy_id=vacancy_id, run_id=run_id, search_track=search_track, **values))
             self.session.flush()
             return True
+        if record.search_track is not None and search_track is not None and record.search_track != search_track:
+            raise ValueError("Preliminary outcome search track conflict")
+        if search_track is not None:
+            record.search_track = search_track
         for field, value in values.items():
             setattr(record, field, value)
         self.session.flush()

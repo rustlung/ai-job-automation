@@ -12,6 +12,7 @@ from app.schemas.web import (
     VacancyProcessingFilter,
     VacancyStatusFilter,
     VacancyUserPriorityFilter,
+    SearchTrack,
 )
 
 
@@ -35,6 +36,7 @@ class VacancyExportFilters(BaseModel):
     date_from: date | None = None
     date_to: date | None = None
     priority: list[VacancyAnalysisPriority] | None = None
+    search_track: SearchTrack = SearchTrack.CAREER
     track: str | None = None
     profile_id: str | None = None
     application_status: VacancyApplicationStatusFilter | None = None

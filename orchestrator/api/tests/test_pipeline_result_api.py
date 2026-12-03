@@ -172,6 +172,10 @@ def test_pipeline_results_new_run_creates_analysis_history_and_updates_seen_coun
 
 
 def test_grouped_run_results_resolve_regional_duplicates_across_runs_and_switch_to_samara(db_session) -> None:
+    from app.models.pipeline_run import PipelineRun
+    for run_id, profile in [("run-kazan", "ai_automation_keywords"), ("run-izhevsk", "vibecoding_keywords"), ("run-samara", "python_backend_keywords")]:
+        db_session.add(PipelineRun(run_id=run_id, trigger_source="web_ui", status="completed", profile_ids=[profile], config_snapshot={"search_track": "career"}))
+    db_session.commit()
     first = regional_payload(
         run_id="run-kazan",
         external_id="200",

@@ -20,6 +20,7 @@ class Application(Base):
 
     __tablename__ = "applications"
     __table_args__ = (
+        CheckConstraint("search_track IN ('career', 'side_work')", name="ck_applications_search_track"),
         CheckConstraint(
             "status IN ('submitted', 'response_received', 'screening', 'test_task', "
             "'interview', 'offer', 'rejected', 'withdrawn')",
@@ -32,6 +33,7 @@ class Application(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     vacancy_id: Mapped[int] = mapped_column(ForeignKey("vacancies.id", ondelete="CASCADE"), nullable=False)
+    search_track: Mapped[str] = mapped_column(String(16), default="career", server_default="career", nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     application_text: Mapped[str | None] = mapped_column(Text, nullable=True)

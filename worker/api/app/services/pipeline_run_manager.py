@@ -17,7 +17,7 @@ from app.services.hh_search_collection import (
 )
 from app.services.hh_search_profiles import HHSearchProfileRegistry, HHUnknownSearchProfileError
 from app.services.pipeline_persistence import HHCollectFilterEnrichAndPersistService
-from app.services.pipeline_resume import WorkerPipelineResumeService
+from app.services.pipeline_resume import WorkerPipelineResumeService, WorkerResumeSearchTrackError, validate_persisted_search_track
 from app.services.pipeline_progress import PipelineProgressReporter, WorkerPipelineCancelledError
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,10 @@ class WorkerPipelineRunUnknownProfileError(WorkerPipelineRunManagerError):
     def __init__(self, profile_id: str) -> None:
         super().__init__(profile_id)
         self.profile_id = profile_id
+
+
+class WorkerPipelineRunMixedSearchTracksError(WorkerPipelineRunManagerError):
+    error_code = "mixed_search_tracks"
 
 
 @dataclass
@@ -170,6 +174,13 @@ class WorkerPipelineRunManager:
             if client is None:
                 result = await service.collect_filter_enrich_and_persist(request)
             else:
+                if self._settings is not None:
+                    persisted_run = await client.get_pipeline_run(record.run_id)
+                    search_track = validate_persisted_search_track(persisted_run, HHSearchProfileRegistry(self._settings))
+                    if request.profile_ids != persisted_run.get("profile_ids"):
+                        raise WorkerResumeSearchTrackError("Requested profiles differ from persisted profiles")
+                    if search_track == "side_work":
+                        service.enrichment_service.configure_search_track(search_track)
                 reporter = PipelineProgressReporter(client, record.run_id)
 
                 async def report(stage: str, current: int | None, total: int | None, message: str, details: dict | None = None) -> None:
@@ -191,6 +202,12 @@ class WorkerPipelineRunManager:
                 status.value,
                 result_available,
                 self._duration_ms(started_at),
+            )
+        except WorkerResumeSearchTrackError:
+            await self._set_terminal(
+                record, WorkerPipelineRunStatus.FAILED, result_available=False,
+                error_code="invalid_search_track", error_summary="Некорректная конфигурация поискового трека",
+                summary=None,
             )
         except WorkerPipelineCancelledError:
             await self._set_terminal(
@@ -277,6 +294,7 @@ class WorkerPipelineRunManager:
                 pipeline_service.orchestrator_client,
                 worker_id=settings.worker_id,
                 lease_seconds=settings.processing_claim_lease_seconds,
+                profile_registry=HHSearchProfileRegistry(settings),
             ).resume(record.run_id)
             if result.summary.resume_status == "cancelled":
                 await self._set_terminal(
@@ -297,6 +315,12 @@ class WorkerPipelineRunManager:
                 summary=result.summary,
             )
             logger.info("pipeline_resume_completed run_id=%s status=%s duration_ms=%s", record.run_id, result.summary.resume_status, self._duration_ms(started_at))
+        except WorkerResumeSearchTrackError:
+            await self._set_terminal(
+                record, WorkerPipelineRunStatus.FAILED, result_available=False,
+                error_code="invalid_search_track", error_summary="Некорректная конфигурация поискового трека",
+                summary=None,
+            )
         except WorkerPipelineCancelledError:
             await self._set_terminal(
                 record, WorkerPipelineRunStatus.CANCELLED, result_available=False,
@@ -325,7 +349,9 @@ class WorkerPipelineRunManager:
 
     def _validate_profiles(self, profile_ids: list[str] | None) -> None:
         try:
-            self._profile_validator(profile_ids)
+            profiles = self._profile_validator(profile_ids)
+            if profiles is not None and len({profile.search_track for profile in profiles}) > 1:
+                raise WorkerPipelineRunMixedSearchTracksError("Selected profiles belong to different search tracks")
         except HHUnknownSearchProfileError as exc:
             raise WorkerPipelineRunUnknownProfileError(exc.profile_id) from exc
 

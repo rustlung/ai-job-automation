@@ -1,11 +1,33 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.vacancy_analysis import VacancyAnalysis
+from app.models.pipeline_run import PipelineRun
 from app.schemas.vacancy_analysis import VacancyAnalysisCreate
+
+
+LEGACY_CAREER_PROFILES = {
+    "ai_resume_recommendations", "python_resume_recommendations", "test_resume_recommendations",
+    "test_expanded_search", "ai_expanded_search", "python_expanded_search", "alt_opportunities",
+    "ai_automation_keywords", "vibecoding_keywords", "python_backend_keywords", "python_automation_keywords",
+}
+
+
+def persisted_search_track(run: PipelineRun | None) -> str | None:
+    if run is None or not isinstance(run.config_snapshot, dict):
+        return None
+    snapshot = run.config_snapshot
+    if snapshot.get("profile_ids") is not None and snapshot["profile_ids"] != run.profile_ids:
+        return None
+    track = snapshot.get("search_track")
+    if track is None and isinstance(run.profile_ids, list) and run.profile_ids and all(
+        isinstance(profile, str) and profile in LEGACY_CAREER_PROFILES for profile in run.profile_ids
+    ):
+        return "career"
+    return track if track in {"career", "side_work"} else None
 
 
 class VacancyAnalysisRepository:
@@ -66,6 +88,47 @@ class VacancyAnalysisRepository:
     def latest_by_vacancy_ids(self, vacancy_ids: list[int]) -> dict[int, VacancyAnalysis]:
         latest: dict[int, VacancyAnalysis] = {}
         for analysis in self.list_by_vacancy_ids(vacancy_ids):
+            latest[analysis.vacancy_id] = analysis
+        return latest
+
+    def count_analyses_without_pipeline_run(self) -> dict[str, int]:
+        """Count records that cannot be classified from a persisted PipelineRun."""
+        without_run_id = self.session.scalar(
+            select(func.count()).select_from(VacancyAnalysis).where(VacancyAnalysis.run_id.is_(None))
+        )
+        missing_run = self.session.scalar(
+            select(func.count()).select_from(VacancyAnalysis)
+            .outerjoin(PipelineRun, VacancyAnalysis.run_id == PipelineRun.run_id)
+            .where(VacancyAnalysis.run_id.is_not(None), PipelineRun.id.is_(None))
+        )
+        return {"without_run_id": without_run_id or 0, "missing_pipeline_run": missing_run or 0}
+
+    def list_by_vacancy_ids_for_track(self, vacancy_ids: list[int], search_track: str) -> list[VacancyAnalysis]:
+        """Return classified analyses in deterministic historical order."""
+        if search_track not in {"career", "side_work"}:
+            raise ValueError("Unknown search track")
+        if not vacancy_ids:
+            return []
+        statement = (
+            select(VacancyAnalysis, PipelineRun)
+            .outerjoin(PipelineRun, VacancyAnalysis.run_id == PipelineRun.run_id)
+            .where(VacancyAnalysis.vacancy_id.in_(vacancy_ids))
+            .order_by(VacancyAnalysis.created_at, VacancyAnalysis.id)
+        )
+        result = []
+        for analysis, run in self.session.execute(statement):
+            if run is None:
+                if analysis.legacy_search_track == search_track:
+                    result.append(analysis)
+                continue
+            track = persisted_search_track(run)
+            if track == search_track:
+                result.append(analysis)
+        return result
+
+    def latest_by_vacancy_ids_for_track(self, vacancy_ids: list[int], search_track: str) -> dict[int, VacancyAnalysis]:
+        latest: dict[int, VacancyAnalysis] = {}
+        for analysis in self.list_by_vacancy_ids_for_track(vacancy_ids, search_track):
             latest[analysis.vacancy_id] = analysis
         return latest
 

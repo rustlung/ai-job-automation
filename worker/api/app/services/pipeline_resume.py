@@ -17,8 +17,35 @@ from app.schemas.preliminary_filter import (
 from app.services.pipeline_persistence import HHCollectFilterEnrichAndPersistService, PipelinePersistenceBatchError
 from app.services.preliminary_outcome_persistence import PreliminaryOutcomePersistenceError
 from app.services.pipeline_progress import PipelineProgressReporter, WorkerPipelineCancelledError
+from app.services.hh_search_profiles import HHSearchProfileRegistry, HHUnknownSearchProfileError
 
 logger = logging.getLogger(__name__)
+
+
+class WorkerResumeSearchTrackError(Exception):
+    pass
+
+
+def validate_persisted_search_track(run: dict[str, Any], registry: HHSearchProfileRegistry) -> str:
+    snapshot = run.get("config_snapshot") or {}
+    if not isinstance(snapshot, dict):
+        raise WorkerResumeSearchTrackError("Invalid persisted config")
+    run_profiles = run.get("profile_ids")
+    snapshot_profiles = snapshot.get("profile_ids")
+    if not isinstance(run_profiles, list) or not run_profiles or (snapshot_profiles is not None and snapshot_profiles != run_profiles):
+        raise WorkerResumeSearchTrackError("Invalid persisted profile selection")
+    try:
+        profiles = registry.get_profiles(run_profiles)
+    except HHUnknownSearchProfileError as exc:
+        raise WorkerResumeSearchTrackError("Unknown persisted profile") from exc
+    tracks = {profile.search_track.value for profile in profiles}
+    if len(tracks) != 1:
+        raise WorkerResumeSearchTrackError("Mixed persisted search tracks")
+    track = next(iter(tracks))
+    persisted_track = snapshot.get("search_track")
+    if persisted_track != track and not (persisted_track is None and track == "career"):
+        raise WorkerResumeSearchTrackError("Invalid persisted search track")
+    return track
 
 
 @dataclass(frozen=True)
@@ -39,17 +66,23 @@ class WorkerPipelineResumeService:
         *,
         worker_id: str,
         lease_seconds: int,
+        profile_registry: HHSearchProfileRegistry | None = None,
     ) -> None:
         self.pipeline_service = pipeline_service
         self.client = client
         self.worker_id = worker_id
         self.lease_seconds = lease_seconds
+        self.profile_registry = profile_registry
 
     async def resume(self, run_id: str) -> WorkerPipelineResumeResult:
         started_at = time.perf_counter()
         run = await self.client.get_pipeline_run(run_id)
         if run.get("status") == "cancelled":
             return self._result("cancelled", {}, {}, {"claimed_preliminary": 0, "processed_preliminary": 0, "claimed_enrichment": 0, "processed_enrichment": 0, "terminal_failed": 0})
+        if self.profile_registry is not None:
+            search_track = validate_persisted_search_track(run, self.profile_registry)
+            if search_track == "side_work":
+                self.pipeline_service.enrichment_service.configure_search_track(search_track)
         snapshot = dict(run.get("config_snapshot") or {})
         progress = PipelineProgressReporter(self.client, run_id)
         initial = await self.client.get_processing_backlog(run_id)

@@ -11,6 +11,7 @@ from app.services.pipeline_run_manager import (
     WorkerPipelineRunManager,
     WorkerPipelineRunNotFoundError,
     WorkerPipelineRunUnknownProfileError,
+    WorkerPipelineRunMixedSearchTracksError,
 )
 
 router = APIRouter(tags=["pipeline runs"])
@@ -40,6 +41,8 @@ async def start_pipeline_run(
         return await manager.start(request)
     except WorkerPipelineRunUnknownProfileError as exc:
         raise HTTPException(status_code=422, detail=f"Unknown HH search profile: {exc.profile_id}") from exc
+    except WorkerPipelineRunMixedSearchTracksError as exc:
+        raise HTTPException(status_code=422, detail={"error_code": exc.error_code}) from exc
     except WorkerPipelineRunBusyError as exc:
         raise HTTPException(status_code=409, detail={"error_code": exc.error_code}) from exc
 

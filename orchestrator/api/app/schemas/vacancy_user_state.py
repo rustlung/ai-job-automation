@@ -46,7 +46,7 @@ class VacancyUserStateRead(BaseModel):
 
     id: int | None
     presentation_key: str
-    user_priority: VacancyUserPriority | None
+    user_priority: VacancyUserPriority | str | None
     comment: str | None
     vacancy_status: VacancyStatus
     created_at: datetime | None
@@ -55,3 +55,7 @@ class VacancyUserStateRead(BaseModel):
 
 class VacancyUserStateWriteResponse(BaseModel):
     user_state: VacancyUserStateRead
+
+
+class TrackVacancyUserStateUpdate(VacancyUserStateUpdate):
+    user_priority: str | None = None

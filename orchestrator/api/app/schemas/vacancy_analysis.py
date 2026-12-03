@@ -17,6 +17,9 @@ class VacancyAnalysisPriority(str, Enum):
     P2 = "P2"
     P3 = "P3"
     ALT = "ALT"
+    SP1 = "SP1"
+    SP2 = "SP2"
+    SP3 = "SP3"
 
 
 def validate_json_object(value: dict[str, Any] | None) -> dict[str, Any] | None:

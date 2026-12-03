@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -86,4 +87,5 @@ class VacancyPreliminaryOutcomeRead(BaseModel):
     prompt_version: str | None
     error_code: str | None
     run_id: str
+    search_track: Literal["career", "side_work"] | None = None
     updated_at: datetime

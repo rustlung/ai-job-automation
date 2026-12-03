@@ -5,6 +5,7 @@ from app.schemas.hh_collection import HHSearchCollectedVacancy
 from app.schemas.preliminary_filter import PreliminaryDecision, PreliminaryFilteredVacancy
 from app.schemas.vacancy_enrichment import VacancyEnrichmentError
 from app.services.preliminary_role_policy import evaluate_preliminary_role_policy
+from app.services.side_work_prompts import SIDE_WORK_PRELIMINARY_PROMPT_VERSION
 
 
 PRELIMINARY_OUTCOME_BATCH_SIZE = 100
@@ -65,7 +66,11 @@ class PreliminaryOutcomePersistenceService:
     @staticmethod
     def _item_payload(item: PreliminaryFilteredVacancy) -> dict:
         assessment = item.assessment
-        policy_reject = assessment.decision == PreliminaryDecision.REJECT and evaluate_preliminary_role_policy(item.vacancy).should_reject
+        policy_reject = (
+            assessment.prompt_version != SIDE_WORK_PRELIMINARY_PROMPT_VERSION
+            and assessment.decision == PreliminaryDecision.REJECT
+            and evaluate_preliminary_role_policy(item.vacancy).should_reject
+        )
         if assessment.fallback_used:
             outcome, outcome_source = "preliminary_fallback", "fallback"
         elif policy_reject:

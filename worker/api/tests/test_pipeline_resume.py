@@ -9,7 +9,25 @@ from app.schemas.preliminary_filter import (
     PreliminaryRecommendedTrack,
     PreliminaryVacancyAssessment,
 )
-from app.services.pipeline_resume import WorkerPipelineResumeService
+from app.services.pipeline_resume import WorkerPipelineResumeService, WorkerResumeSearchTrackError, validate_persisted_search_track
+from app.schemas.hh_collection import SearchTrack
+
+
+def test_persisted_search_track_validation_and_legacy_fallback() -> None:
+    class Registry:
+        def get_profiles(self, ids):
+            return [SimpleNamespace(search_track=SearchTrack.CAREER if value == "career" else SearchTrack.SIDE_WORK) for value in ids]
+
+    registry = Registry()
+    assert validate_persisted_search_track({"profile_ids": ["career"], "config_snapshot": {}}, registry) == "career"
+    assert validate_persisted_search_track({"profile_ids": ["side"], "config_snapshot": {"search_track": "side_work", "profile_ids": ["side"]}}, registry) == "side_work"
+    for run in [
+        {"profile_ids": ["career", "side"], "config_snapshot": {}},
+        {"profile_ids": ["side"], "config_snapshot": {}},
+        {"profile_ids": ["career"], "config_snapshot": {"profile_ids": ["side"], "search_track": "career"}},
+    ]:
+        with pytest.raises(WorkerResumeSearchTrackError):
+            validate_persisted_search_track(run, registry)
 
 
 def vacancy(external_id: str) -> HHSearchCollectedVacancy:
@@ -94,6 +112,75 @@ class FakeClient:
     async def renew_processing_claims(self, _run_id: str, payload: dict):
         self.renewals.append((payload["stage"], payload["work_item_ids"]))
         return {"renewed_count": len(payload["work_item_ids"])}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("resume_kind", ["c2", "c3"])
+async def test_resume_uses_persisted_side_work_policy(resume_kind):
+    class SideClient(FakeClient):
+        async def get_pipeline_run(self, _run_id):
+            return {"profile_ids": ["side"], "config_snapshot": {"search_track": "side_work", "profile_ids": ["side"]}}
+
+    class Registry:
+        def get_profiles(self, ids):
+            return [SimpleNamespace(search_track=SearchTrack.SIDE_WORK) for _ in ids]
+
+    item = {"id": 1, "preview_snapshot": vacancy("123").model_dump(mode="json")}
+    client = SideClient([item])
+    outcomes = FakeOutcomePersistence()
+    service_pipeline = pipeline(outcomes)
+    selected = []
+    from app.services.preliminary_filter import PreliminaryVacancyFilterService
+    from tests.test_preliminary_filter_service import FakeOllamaClient
+    ai = FakeOllamaClient([{"items": [{"item_id": 1, "decision": "keep_main", "score": 80, "short_reason": "Подходит"}]}])
+    filtering = PreliminaryVacancyFilterService(ai, max_items=100, batch_size=10)
+    service_pipeline.enrichment_service.collect_and_filter_service.filter_service = filtering
+    def configure(track):
+        selected.append(track)
+        filtering.configure_search_track(track)
+    service_pipeline.enrichment_service.configure_search_track = configure
+    runner = WorkerPipelineResumeService(service_pipeline, client, worker_id=resume_kind, lease_seconds=60, profile_registry=Registry())
+    result = await runner.resume("run-001")
+    assert result.summary.resume_status == "completed"
+    assert selected == ["side_work"]
+    assert outcomes.persisted[0][0].assessment.prompt_version == "side-work-preliminary-v1"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("resume_kind", ["c2", "c3"])
+async def test_resume_side_work_enrichment_uses_side_work_prompt(resume_kind):
+    from app.services.preliminary_filter import PreliminaryVacancyFilterService
+    from tests.test_preliminary_filter_service import FakeOllamaClient
+    from tests.test_vacancy_enrichment_service import service, preliminary_result, filtered as enrichment_filtered, vacancy as enrichment_vacancy
+
+    class SideClient(FakeClient):
+        async def get_pipeline_run(self, _run_id):
+            return {"profile_ids": ["side"], "config_snapshot": {"search_track": "side_work", "profile_ids": ["side"]}}
+
+    class Registry:
+        def get_profiles(self, ids):
+            return [SimpleNamespace(search_track=SearchTrack.SIDE_WORK) for _ in ids]
+
+    item = {"id": 1, "preview_snapshot": enrichment_vacancy("123").model_dump(mode="json"),
+            "preliminary_outcome": {"outcome": "keep_main", "prompt_version": "side-work-preliminary-v1"}}
+    client = SideClient([], [item])
+    candidate = enrichment_filtered(enrichment_vacancy("123"), PreliminaryDecision.KEEP_MAIN)
+    enrichment = service(preliminary_result([candidate]))
+    preliminary_ai = FakeOllamaClient([])
+    enrichment.collect_and_filter_service.filter_service = PreliminaryVacancyFilterService(preliminary_ai, max_items=100, batch_size=10)
+    full_ai = FakeOllamaClient([{"items": [{"item_id": 1, "priority": "SP2", "score": 60, "short_reason": "Уточнить оплату", "missing_information": ["Оплата"]}]}])
+    enrichment.semantic_service.ollama_client = full_ai
+    enrichment.semantic_service.batch_size = 10
+    persisted = []
+    async def persist(run_id, items):
+        persisted.extend(items)
+        return {"stats": {"failed_count": 0}}
+    service_pipeline = SimpleNamespace(enrichment_service=enrichment, preliminary_outcome_persistence_service=FakeOutcomePersistence(), _persist_in_batches=persist)
+    runner = WorkerPipelineResumeService(service_pipeline, client, worker_id=resume_kind, lease_seconds=60, profile_registry=Registry())
+    result = await runner.resume("run-001")
+    assert result.summary.resume_status == "completed"
+    assert persisted[0].priority.value == "SP2"
+    assert persisted[0].semantic_assessment.prompt_version == "side-work-full-v1"
 
 
 class CancelledFakeClient(FakeClient):

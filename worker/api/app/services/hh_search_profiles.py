@@ -1,7 +1,7 @@
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.core.config import Settings
-from app.schemas.hh_collection import SearchProfile, SearchProfileSourceType, SearchProfileTrack, SearchQueryVariant
+from app.schemas.hh_collection import SearchProfile, SearchProfileSourceType, SearchProfileTrack, SearchQueryVariant, SearchTrack
 
 HH_SEARCH_PATH = "/search/vacancy"
 HH_REMOTE_WORK_FORMAT_VALUE = "REMOTE"
@@ -179,13 +179,41 @@ class HHSearchProfileRegistry:
                 order=90,
                 user_selectable=True,
             ),
+            self._side_work_profile(
+                id="side_ai_development", name="Подработка: AI-разработка", order=100,
+                queries=[("vibecoder", "вайбкодер"), ("project_developer", "разработчик на проект"), ("mvp", "разработка MVP"), ("bot_developer", "разработка ботов")],
+            ),
+            self._side_work_profile(
+                id="side_ai_automation", name="Подработка: автоматизация", order=110,
+                queries=[("business_automation", "автоматизация бизнес процессов"), ("python_automation", "Python автоматизация"), ("n8n", "n8n"), ("api_integration", "интеграция API")],
+            ),
+            self._side_work_profile(
+                id="side_ai_tools", name="Подработка: AI-инструменты", order=120,
+                queries=[("neural_specialist", "специалист по нейросетям"), ("ai_assistant", "AI ассистент"), ("ai_tools", "внедрение нейросетей"), ("ai_bot", "настройка AI ботов")],
+            ),
+            self._side_work_profile(
+                id="side_data_tasks", name="Подработка: работа с данными", order=130,
+                queries=[("excel", "обработка Excel"), ("data_entry", "ввод данных"), ("catalog", "заполнение карточек товаров"), ("research", "поиск информации")],
+            ),
+            self._side_work_profile(
+                id="side_ai_content", name="Подработка: AI-контент", order=140,
+                queries=[("ai_content", "контент нейросети"), ("text_generation", "генерация текстов"), ("content_manager", "контент менеджер"), ("product_description", "описание товаров")],
+            ),
+            self._side_work_profile(
+                id="test_side_ai_development", name="[TEST] Подработка: AI-разработка", order=150,
+                queries=[("vibecoder", "вайбкодер")], is_test=True,
+            ),
+            self._side_work_profile(
+                id="test_side_data_tasks", name="[TEST] Подработка: работа с данными", order=160,
+                queries=[("excel", "обработка Excel")], is_test=True,
+            ),
         ]
         return sorted(profiles, key=lambda profile: profile.order)
 
     def get_profiles(self, profile_ids: list[str] | None) -> list[SearchProfile]:
         profiles = self.list_profiles()
         if profile_ids is None:
-            return profiles
+            return [profile for profile in profiles if profile.search_track == SearchTrack.CAREER]
 
         by_id = {profile.id: profile for profile in profiles}
         selected: list[SearchProfile] = []
@@ -266,6 +294,23 @@ class HHSearchProfileRegistry:
 
     def _public_search_url(self) -> str:
         return f"{self.settings.hh_base_url.rstrip('/')}{HH_SEARCH_PATH}"
+
+    def _side_work_profile(self, *, id: str, name: str, order: int, queries: list[tuple[str, str]], is_test: bool = False) -> SearchProfile:
+        params = [
+            ("area", "113"),
+            ("employment_form", "PART"), ("employment_form", "PROJECT"),
+            ("search_field", "name"), ("search_field", "company_name"), ("search_field", "description"),
+        ]
+        max_pages = 1 if is_test else 3
+        return SearchProfile(
+            id=id, name=name, track=SearchProfileTrack.MAIN, search_track=SearchTrack.SIDE_WORK,
+            source_type=SearchProfileSourceType.EXPANDED_SEARCH,
+            enabled=True, user_selectable=True, is_test=is_test,
+            base_url=f"{self._public_search_url()}?{urlencode(params)}",
+            query_variants=[SearchQueryVariant(id=query_id, query=query, max_pages=max_pages, order=index * 10) for index, (query_id, query) in enumerate(queries, start=1)],
+            max_pages=max_pages, items_on_page=20, remote_only=True,
+            experience=["noExperience", "between1And3"], order=order,
+        )
 
     def _public_profile(
         self,
